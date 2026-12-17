@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cut">
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#6D2233">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Pedidos amélie">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<title>Pedidos · amélie</title>
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@700;800&family=Jost:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <!-- Pantalla de entrada -->
+  <div id="gate" class="gate">
+    <div class="gate-card">
+      <div class="gate-logo">amélie</div>
+      <div class="gate-sub">agenda de pedidos</div>
+      <div id="gate-body"></div>
+    </div>
+  </div>
+
+  <!-- App -->
+  <div id="app" class="app" hidden>
+    <header class="top">
+      <div class="top-brand">amélie <span>pedidos</span></div>
+      <nav class="tabs" id="tabs">
+        <button data-view="week" class="on"><span class="ti">📅</span><span>Semana</span></button>
+        <button data-view="prod"><span class="ti">🥐</span><span>Producción</span></button>
+        <button data-view="num"><span class="ti">€</span><span>Números</span></button>
+        <button data-view="set"><span class="ti">⚙︎</span><span>Ajustes</span></button>
+      </nav>
+      <button class="sync" id="sync" title="Sincronización"><i></i><span>…</span></button>
+    </header>
+
+    <div class="weekbar" id="weekbar">
+      <button class="wb-arrow" id="prev" aria-label="Semana anterior">‹</button>
+      <div class="wb-mid">
+        <div class="wb-range" id="range"></div>
+        <button class="wb-today" id="today">Hoy</button>
+      </div>
+      <button class="wb-arrow" id="next" aria-label="Semana siguiente">›</button>
+    </div>
+
+    <main id="view" class="view"></main>
+
+    <button class="fab" id="fab" aria-label="Nuevo pedido">＋<span>Pedido</span></button>
+  </div>
+
+  <div class="edge edge-prev" id="edge-prev">‹ semana<br>anterior</div>
+  <div class="edge edge-next" id="edge-next">semana ›<br>siguiente</div>
+
+  <div id="sheet-wrap" class="sheet-wrap" hidden>
+    <div class="sheet-bg" data-close></div>
+    <div class="sheet" id="sheet" role="dialog" aria-modal="true"></div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="defaults.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

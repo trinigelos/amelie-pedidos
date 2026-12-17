@@ -1,0 +1,60 @@
+/* Catálogo inicial de amélie.
+   Precios tomados de www.amelie-argentina.com.
+   Las cantidades de cada preparación y los días de anticipación son VALORES DE EJEMPLO:
+   se corrigen desde Ajustes dentro de la app (y quedan guardados ahí). */
+window.AMELIE_DEFAULTS = {
+  preps: [
+    { id: 'masa-manteca',   name: 'Masa de manteca (laminada)', unit: 'piezas',    lead: 1, cost: 0 },
+    { id: 'almibar',        name: 'Almíbar',                    unit: 'porciones', lead: 1, cost: 0 },
+    { id: 'crema-pastelera',name: 'Crema pastelera',            unit: 'g',         lead: 1, cost: 0 },
+    { id: 'ddl',            name: 'Dulce de leche',             unit: 'g',         lead: 1, cost: 0 },
+    { id: 'tapas-maicena',  name: 'Tapas de maicena',           unit: 'tapas',     lead: 2, cost: 0 },
+    { id: 'tapas-choco',    name: 'Tapas de chocolate',         unit: 'tapas',     lead: 2, cost: 0 },
+    { id: 'tapas-brownie',  name: 'Tapas de brownie',           unit: 'tapas',     lead: 1, cost: 0 },
+    { id: 'rellenos-navidad', name: 'Rellenos y baños alfajores navideños', unit: 'alfajores', lead: 1, cost: 0 },
+    { id: 'base-helado',    name: 'Base de helado de DDL',      unit: 'potes',     lead: 2, cost: 0 },
+    { id: 'masa-sablee',    name: 'Masa sablée (bases)',        unit: 'bases',     lead: 2, cost: 0 },
+    { id: 'crema-limon',    name: 'Crema de limón',             unit: 'g',         lead: 1, cost: 0 },
+    { id: 'merengue',       name: 'Merengue italiano',          unit: 'g',         lead: 0, cost: 0 },
+    { id: 'base-marquise',  name: 'Base brownie marquise',      unit: 'bases',     lead: 1, cost: 0 },
+    { id: 'bizcocho-carrot',name: 'Bizcocho carrot cake',       unit: 'bizcochos', lead: 1, cost: 0 },
+    { id: 'frosting',       name: 'Frosting de queso crema',    unit: 'g',         lead: 1, cost: 0 },
+    { id: 'bizcocho-nuez',  name: 'Bizcocho de nuez',           unit: 'bizcochos', lead: 1, cost: 0 }
+  ],
+  products: [
+    { id: 'medialunas',      cat: 'Panadería', name: 'Medialunas de manteca', unit: 'docena', price: 15, extra: 0, lead: 0,
+      parts: [['masa-manteca', 12], ['almibar', 12]] },
+    { id: 'factura-crema',   cat: 'Panadería', name: 'Factura con crema pastelera', unit: 'unidad', price: 1.75, extra: 0, lead: 0,
+      parts: [['masa-manteca', 1], ['crema-pastelera', 40], ['almibar', 1]] },
+    { id: 'medialuna-ddl',   cat: 'Panadería', name: 'Medialuna con dulce de leche', unit: 'unidad', price: 1.75, extra: 0, lead: 0,
+      parts: [['masa-manteca', 1], ['ddl', 30], ['almibar', 1]] },
+    { id: 'helado-ddl',      cat: 'Helado', name: 'Helado de dulce de leche 400 g', unit: 'pote', price: 6, extra: 0, lead: 0,
+      parts: [['base-helado', 1]] },
+    { id: 'alfajor-maicena', cat: 'Alfajores', name: 'Alfajor de maicena (12 pz)', unit: 'caja', price: 10, extra: 0, lead: 0,
+      parts: [['tapas-maicena', 24], ['ddl', 240]] },
+    { id: 'alfajor-mardel',  cat: 'Alfajores', name: 'Alfajor Mardel (10 pz)', unit: 'caja', price: 10, extra: 0, lead: 0,
+      parts: [['tapas-choco', 20], ['ddl', 250]] },
+    { id: 'alfajor-brownie', cat: 'Alfajores', name: 'Alfajor brownie (5 pz)', unit: 'caja', price: 10, extra: 0, lead: 0,
+      parts: [['tapas-brownie', 10], ['ddl', 150]] },
+    { id: 'alfajor-brownie-blanco', cat: 'Alfajores', name: 'Alfajor brownie blanco (5 pz)', unit: 'caja', price: 10, extra: 0, lead: 0,
+      parts: [['tapas-brownie', 10], ['ddl', 150]] },
+    { id: 'caja-navidad',    cat: 'Alfajores', name: 'Caja de Navidad (7 alfajores)', unit: 'caja', price: 20, extra: 0, lead: 0,
+      parts: [['rellenos-navidad', 7], ['tapas-choco', 10], ['tapas-brownie', 4], ['ddl', 150]] },
+    { id: 'lemonpie-signature', cat: 'Tortas', name: 'Lemon Pie Signature (ø22)', unit: 'torta', price: 32, extra: 0, lead: 0,
+      parts: [['masa-sablee', 1], ['crema-limon', 600], ['merengue', 250]] },
+    { id: 'lemonpie-petit',  cat: 'Tortas', name: 'Lemon Pie Petit (7 pz)', unit: 'caja', price: 32, extra: 0, lead: 0,
+      parts: [['masa-sablee', 7], ['crema-limon', 500], ['merengue', 250]] },
+    { id: 'lemonpie-bite',   cat: 'Tortas', name: 'Lemon Pie Bite (10 pz)', unit: 'caja', price: 30, extra: 0, lead: 0,
+      parts: [['masa-sablee', 10], ['crema-limon', 400], ['merengue', 200]] },
+    { id: 'marquise-signature', cat: 'Tortas', name: 'Marquise Signature (ø22)', unit: 'torta', price: 32, extra: 0, lead: 0,
+      parts: [['base-marquise', 1], ['ddl', 300], ['merengue', 250]] },
+    { id: 'marquise-xl',     cat: 'Tortas', name: 'Marquisite XL (ø27)', unit: 'torta', price: 45, extra: 0, lead: 0,
+      parts: [['base-marquise', 1], ['ddl', 450], ['merengue', 350]] },
+    { id: 'marquise-bite',   cat: 'Tortas', name: 'Marquise Bite (12 pz)', unit: 'caja', price: 30, extra: 0, lead: 0,
+      parts: [['base-marquise', 1], ['ddl', 300], ['merengue', 250]] },
+    { id: 'carrot-cake',     cat: 'Tortas', name: 'Carrot Cake (ø22)', unit: 'torta', price: 32, extra: 0, lead: 0,
+      parts: [['bizcocho-carrot', 1], ['frosting', 400]] },
+    { id: 'torta-nuez',      cat: 'Tortas', name: 'Torta de nuez (ø22)', unit: 'torta', price: 33, extra: 0, lead: 0,
+      parts: [['bizcocho-nuez', 1], ['ddl', 300]] }
+  ]
+};
