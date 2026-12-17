@@ -245,7 +245,12 @@
     const paid = o.paid ? total : Math.min(total, num(o.deposit));
     return { sub, total, cost, profit: total - cost, paid, due: total - paid };
   }
-  const itemsText = o => o.items.map(l => `${qtyFmt(l.qty)} ${l.name}`).join(' · ');
+  const flvSum = l => Object.values(l.flavors || {}).reduce((a, b) => a + num(b), 0);
+  const flvNeed = (l, p) => num(l.qty) * num(p.box || 0);
+  const flvName = (p, id) => { const f = (p.flavors || []).find(x => x[0] === id); return f ? f[1] : id; };
+  const flvText = l => { const p = l.pid && prod(l.pid); if (!p || !p.flavors || !l.flavors) return ''; const parts = p.flavors.filter(([id]) => num(l.flavors[id])).map(([id, n]) => `${l.flavors[id]} ${n}`); const miss = flvNeed(l, p) - flvSum(l); return parts.length || miss ? ` (${parts.join(', ')}${miss > 0 ? (parts.length ? ', ' : '') + miss + ' sin elegir' : ''})` : ''; };
+  const flvMissing = o => o.items.reduce((a, l) => { const p = l.pid && prod(l.pid); return a + (p && p.flavors ? Math.max(0, flvNeed(l, p) - flvSum(l)) : 0); }, 0);
+  const itemsText = o => o.items.map(l => `${qtyFmt(l.qty)} ${l.name}${flvText(l)}`).join(' · ');
   const ordersOn = day => live().filter(o => o.date === day).sort((a, b) => (a.time || '99').localeCompare(b.time || '99') || a.created - b.created);
 
   /* plan de producción para un día */
@@ -265,8 +270,12 @@
         for (const [pid, q] of p.parts || []) {
           const pr = prep(pid); if (!pr) continue;
           if (addDays(o.date, -num(pr.lead)) === day) {
-            const m = preps.get(pid) || { name: pr.name, unit: pr.unit, qty: 0, dates: new Set(), yield: num(pr.yield) || 1 };
-            m.qty += num(q) * num(l.qty); m.dates.add(o.date); preps.set(pid, m);
+            const add = (key, name, n) => { if (n <= 0) return; const m = preps.get(key) || { name, unit: pr.unit, qty: 0, dates: new Set(), yield: num(pr.yield) || 1 }; m.qty += n; m.dates.add(o.date); preps.set(key, m); };
+            if (p.flavors && p.flavorPrep === pid) {
+              let rest = num(q) * num(l.qty);
+              p.flavors.forEach(([fid, fname]) => { const n = Math.min(rest, num((l.flavors || {})[fid])); if (n > 0) { add(pid + ':' + fid, `${pr.name} · ${fname}`, n); rest -= n; } });
+              add(pid + ':sin', `${pr.name} · sin elegir gusto`, rest);
+            } else add(pid, pr.name, num(q) * num(l.qty));
           }
         }
         // facturas que salen de recortes de otra masa
@@ -292,8 +301,8 @@
     const need = new Map();
     for (let d = from; d <= to; d = addDays(d, 1)) {
       const p = planFor(d);
-      p.preps.forEach((m, pid) => {
-        const pr = prep(pid); if (!pr || !(pr.items || []).length) return;
+      p.preps.forEach((m, key) => {
+        const pr = prep(String(key).split(':')[0]); if (!pr || !(pr.items || []).length) return;
         const f = m.qty / (num(pr.yield) || 1);
         pr.items.forEach(([iid, q]) => need.set(iid, (need.get(iid) || 0) + num(q) * f));
       });
@@ -442,6 +451,8 @@
       d.v = 2; d.catUpdated = now(); APP.migrated = true;
     }
     d.settings = d.settings || { gs: 0.15, markup: 0.8 };
+    const defBox = defaults().products.find(p => p.id === 'caja-navidad'), box = d.products.find(p => p.id === 'caja-navidad');
+    if (defBox && box && !box.flavors) { Object.assign(box, { box: defBox.box, flavorPrep: defBox.flavorPrep, classic: defBox.classic, flavors: defBox.flavors }); d.catUpdated = now(); APP.migrated = true; }
     if (!d.clients) {
       d.clients = [];
       d.orders.filter(o => !o.deleted && o.client).sort((a, b) => (a.created || 0) - (b.created || 0)).forEach(o => {
@@ -792,7 +803,7 @@
       const fors = Array.from(m.dates).sort().filter(x => x !== day).map(dayShort);
       const bt = kind === 'p' ? batchText(m) : '';
       const sub = [bt, fors.length ? 'para ' + fors.join(', ') : ''].filter(Boolean).join(' · ');
-      const rec = kind === 'p' && prep(id) && (prep(id).items || []).length ? `<button type="button" class="rec-link" data-recipe="${id}" data-scale="${m.qty / (m.yield || 1)}">receta</button>` : '';
+      const rec = kind === 'p' && prep(String(id).split(':')[0]) && (prep(String(id).split(':')[0]).items || []).length ? `<button type="button" class="rec-link" data-recipe="${String(id).split(':')[0]}" data-scale="${m.qty / (m.yield || 1)}">receta</button>` : '';
       return `<label class="pl-row${dn ? ' done' : ''}"><input type="checkbox" data-done="${esc(k)}"${dn ? ' checked' : ''}>
         <span class="pl-q">${qtyFmt(m.qty)}<small>${esc(m.qty === 1 ? sing(m.unit) : m.unit)}</small></span>
         <span class="pl-n">${esc(m.name)}${sub ? `<small>${esc(sub)}</small>` : ''}</span>${rec}</label>`;
@@ -819,6 +830,15 @@
         <h3>${dayLong(day)}${day === t ? ' <span class="tag">hoy</span>' : ''}</h3>${planHTML(day)}</section>`;
     }
     const shop = shoppingFor(APP.week, addDays(APP.week, 6));
+    const xm = { boxes: 0, by: {}, miss: 0, orders: [] };
+    live().filter(o => o.status !== 'cancelado' && o.date >= APP.week && o.date <= addDays(APP.week, 6)).forEach(o => o.items.forEach(l => {
+      const p = l.pid && prod(l.pid); if (!p || !p.flavors) return;
+      xm.boxes += num(l.qty); Object.entries(l.flavors || {}).forEach(([id, n]) => { const k = flvName(p, id); xm.by[k] = (xm.by[k] || 0) + num(n); });
+      const m = flvNeed(l, p) - flvSum(l); if (m > 0) { xm.miss += m; xm.orders.push(o.client); }
+    }));
+    if (xm.boxes) html = html.replace('<div class="prod">', `<section class="box xmas-sum"><h3>🎄 Cajas de Navidad de esta semana: ${qtyFmt(xm.boxes)}</h3>
+      <div class="xs-g">${Object.entries(xm.by).sort((a, b) => b[1] - a[1]).map(([k, n]) => `<span><b>${n}</b> ${esc(k)}</span>`).join('')}</div>
+      ${xm.miss ? `<p class="alert">⚠︎ Faltan elegir ${xm.miss} gustos (${Array.from(new Set(xm.orders)).map(esc).join(', ')})</p>` : ''}</section><div class="prod">`);
     html += `</div>
       <h3 class="sec-t">🛒 Insumos para esta semana</h3>
       ${shop.length ? `<div class="ptable shop">${shop.map(x => `<div class="pt-r"><span class="pt-n">${esc(x.ing.name)}</span><span>${qtyFmt(Math.round(x.q * 1000) / 1000)} ${esc(x.ing.unit)}</span><span>${money(x.q * num(x.ing.price))}</span></div>`).join('')}</div>` : '<p class="pl-empty">Todavía no hay recetas para preparar esta semana.</p>'}
@@ -837,6 +857,7 @@
       const t = totals(o);
       if (o.status !== 'entregado' && t.due > 0.001) alerts.push(`${o.client}: cobrar ${money(t.due)}`);
       if (!o.pickup && !o.address) alerts.push(`${o.client}: falta el domicilio`);
+      const fm = flvMissing(o); if (fm && o.status !== 'entregado') alerts.push(`${o.client}: faltan elegir ${fm} gustos de la Caja de Navidad`);
     });
     // cosas que debían estar hechas antes y siguen sin tachar
     if (isToday) for (let i = 1; i <= 3; i++) {
@@ -1091,20 +1112,50 @@
           <span class="ln-t">${money(num(l.price) * num(l.qty))}</span>
           <button type="button" class="ln-x" data-rm aria-label="Quitar">✕</button>
         </div>
+        ${flvHTML(l)}
       </div>`).join('') : '<p class="ln-empty">Elegí productos abajo.</p>';
     box.oninput = e => {
       const row = e.target.closest('.ln'), k = e.target.dataset.k; if (!row || !k) return;
       const l = draft.items[+row.dataset.i];
       l[k] = k === 'name' ? e.target.value : num(e.target.value);
       $('.ln-t', row).textContent = money(num(l.price) * num(l.qty)); renderTotals();
+      const fh = $('.flv-h b', row); if (fh) { const p = prod(l.pid); fh.textContent = `${flvSum(l)}/${flvNeed(l, p)}`; fh.classList.toggle('ok', flvSum(l) === flvNeed(l, p)); }
     };
     box.onclick = e => {
       const row = e.target.closest('.ln'); if (!row) return; const i = +row.dataset.i;
       const q = e.target.closest('[data-q]');
       if (q) { draft.items[i].qty = Math.max(0, num(draft.items[i].qty) + +q.dataset.q); if (!draft.items[i].qty) draft.items.splice(i, 1); renderLines(); }
       if (e.target.closest('[data-rm]')) { draft.items.splice(i, 1); renderLines(); }
+      const l = draft.items[i], p = l && l.pid && prod(l.pid);
+      if (!p || !p.flavors) return;
+      const fb = e.target.closest('[data-fl]'), need = flvNeed(l, p);
+      if (fb) {
+        l.flavors = l.flavors || {}; const id = fb.dataset.fl.slice(1), up = fb.dataset.fl[0] === '+';
+        if (up && flvSum(l) >= need) { toast(`Ya elegiste los ${need} alfajores${num(l.qty) > 1 ? ' de las ' + qtyFmt(l.qty) + ' cajas' : ''}`); return; }
+        l.flavors[id] = Math.max(0, num(l.flavors[id]) + (up ? 1 : -1)); if (!l.flavors[id]) delete l.flavors[id];
+        renderLines();
+      }
+      if (e.target.closest('[data-fl-classic]')) {
+        l.flavors = l.flavors || {}; let left = need - flvSum(l), k = 0;
+        if (left <= 0) { toast('La caja ya está completa'); return; }
+        const cl = p.classic && p.classic.length ? p.classic : p.flavors.map(x => x[0]);
+        while (left > 0) { const id = cl[k++ % cl.length]; l.flavors[id] = num(l.flavors[id]) + 1; left--; }
+        renderLines();
+      }
+      if (e.target.closest('[data-fl-clear]')) { l.flavors = {}; renderLines(); }
     };
     renderTotals();
+  }
+  function flvHTML(l) {
+    const p = l.pid && prod(l.pid); if (!p || !p.flavors || !p.box) return '';
+    const need = flvNeed(l, p), got = flvSum(l), fl = l.flavors || {};
+    return `<div class="flv">
+      <div class="flv-h"><span>Gustos <b class="${got === need ? 'ok' : ''}">${got}/${need}</b></span>
+        <button type="button" class="mini" data-fl-classic>${got ? 'Completar con la clásica' : 'Caja clásica'}</button>
+        ${got ? '<button type="button" class="mini ghostb" data-fl-clear>Vaciar</button>' : ''}</div>
+      <div class="flv-g">${p.flavors.map(([id, name]) => `<div class="flv-c${fl[id] ? ' on' : ''}"><span>${esc(name)}</span>
+        <div class="flv-s"><button type="button" data-fl="-${id}" aria-label="menos">−</button><b>${fl[id] || 0}</b><button type="button" data-fl="+${id}" aria-label="más">＋</button></div></div>`).join('')}</div>
+    </div>`;
   }
   function renderTotals() {
     const t = totals(draft);
@@ -1122,7 +1173,8 @@
     changed(); closeSheet();
     if (moved && APP.view === 'week') { APP.week = wk; }
     renderView();
-    toast(moved ? `Guardado · ${dayShort(draft.date)}` : 'Pedido guardado');
+    const fm = flvMissing(draft);
+    toast((moved ? `Guardado · ${dayShort(draft.date)}` : 'Pedido guardado') + (fm ? ` · faltan elegir ${fm} gustos` : ''));
   }
 
   /* ----- producto ----- */

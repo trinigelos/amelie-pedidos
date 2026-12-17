@@ -390,3 +390,22 @@ body.is-dragging .edge{display:flex}
 .sh-f .btn{white-space:nowrap}
 .sh-f:has(.btn:nth-child(4)) .btn{flex:1 1 0}
 .sh-f:has(.btn:nth-child(4)) .primary{flex:1 1 100%;order:9}
+.flv{border-top:1px dashed var(--linea);padding-top:8px;display:grid;gap:8px}
+.flv-h{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:14px;font-weight:600}
+.flv-h>span{flex:1}
+.flv-h b{background:var(--ambar-c);color:var(--ambar);border-radius:99px;padding:2px 9px;margin-left:4px;font-family:var(--f-d)}
+.flv-h b.ok{background:var(--verde-c);color:var(--verde)}
+.mini.ghostb{border-color:var(--linea);color:var(--gris)}
+.flv-g{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.flv-c{display:flex;align-items:center;gap:6px;border:1px solid var(--linea);border-radius:10px;padding:5px 6px 5px 9px;font-size:13px;line-height:1.2;background:#fff}
+.flv-c span{flex:1;min-width:0}
+.flv-c.on{border-color:var(--verde);background:var(--verde-c)}
+.flv-s{display:flex;align-items:center;gap:2px}
+.flv-s button{border:0;background:var(--crema);width:28px;height:28px;border-radius:8px;color:var(--borgona);font-size:16px;line-height:1}
+.flv-s b{min-width:18px;text-align:center;font-family:var(--f-d)}
+.xmas-sum{background:var(--verde);color:#fff;margin-bottom:10px}
+.xmas-sum h3{color:#fff}
+.xs-g{display:flex;flex-wrap:wrap;gap:6px}
+.xs-g span{background:rgba(255,255,255,.14);border-radius:99px;padding:5px 11px;font-size:14px}
+.xs-g b{font-family:var(--f-d)}
+@media (min-width:760px){ .flv-g{grid-template-columns:repeat(3,minmax(0,1fr))} }
