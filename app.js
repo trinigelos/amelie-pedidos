@@ -1803,6 +1803,11 @@
   $('#prev').onclick = () => changeWeek(-1);
   $('#next').onclick = () => changeWeek(1);
   $('#today').onclick = () => { APP.week = mondayOf(todayS()); renderView(); };
+  /* modo nocturno */
+  const applyTheme = t => { document.documentElement.dataset.theme = t; const m = document.querySelector('meta[name=theme-color]'); if (m) m.content = t === 'dark' ? '#191315' : '#6D2233'; const b = $('#theme'); if (b) { b.textContent = t === 'dark' ? '☀︎' : '🌙'; b.title = t === 'dark' ? 'Modo de día' : 'Modo nocturno'; } };
+  applyTheme(document.documentElement.dataset.theme || 'light');
+  $('#theme').onclick = () => { const t = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; localStorage.setItem('amelie-pedidos:theme', t); applyTheme(t); };
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change', e => { if (!localStorage.getItem('amelie-pedidos:theme')) applyTheme(e.matches ? 'dark' : 'light'); });
   $('#fab').onclick = () => {
     const t = todayS(), inWeek = t >= APP.week && t <= addDays(APP.week, 6);
     openOrder(null, inWeek ? t : APP.week);
