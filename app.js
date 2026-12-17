@@ -213,7 +213,7 @@
   const defaults = () => JSON.parse(JSON.stringify(window.AMELIE_DEFAULTS));
   function freshData() {
     const d = defaults();
-    return { v: 5, settings: d.settings, ingredients: d.ingredients, products: d.products, preps: d.preps, orders: [], done: {}, catUpdated: now() };
+    return { v: 6, settings: d.settings, ingredients: d.ingredients, products: d.products, preps: d.preps, orders: [], done: {}, catUpdated: now() };
   }
   const D = () => APP.data;
   const normName = x => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim();
@@ -244,7 +244,8 @@
   const recipeUnitCost = pr => (pr.items && pr.items.length) ? recipeBatch(pr).total / Math.max(num(pr.yield) || 1, 1e-9) : num(pr.cost);
   const partCost = (id, q) => { const pr = prep(id); if (pr) return recipeUnitCost(pr) * num(q); const i = ing(id); return i ? num(i.price) * num(q) * (1 + GS()) : 0; };
   const partUnit = id => { const pr = prep(id); if (pr) return pr.unit; const i = ing(id); return i ? i.unit : ''; };
-  const productCost = p => num(p.extra) + (p.parts || []).reduce((s, [id, q]) => s + partCost(id, q), 0);
+  const scrapCost = p => p.scraps && num(p.scraps.cost) && prep(p.scraps.prep) ? partCost(p.scraps.prep, num(p.scraps.cost)) : 0;
+  const productCost = p => num(p.extra) + scrapCost(p) + (p.parts || []).reduce((s, [id, q]) => s + partCost(id, q), 0);
   const hasCost = p => productCost(p) > 0;
   const lineCost = l => { const p = l.pid && prod(l.pid); return (p ? productCost(p) : num(l.cost)) * num(l.qty); };
   function totals(o) {
@@ -508,12 +509,14 @@
       const tb = d.preps.find(x => x.id === 'tapas-brownie'); if (tb && /se suma en cada producto/.test(tb.notes || '')) tb.notes = def.preps.find(x => x.id === 'tapas-brownie').notes;
       d.v = 4; d.catUpdated = now(); APP.migrated = true;
     }
+    if (d.v < 6) { const f = d.products.find(x => x.id === 'factura-crema'); if (f && f.scraps && f.scraps.cost == null) { f.scraps.cost = 0.81; f.scraps.g = '50–55 g'; } }
+    if (d.v < 6 && d.v >= 5) { d.v = 6; d.catUpdated = now(); APP.migrated = true; }
     if (d.v < 5) { // versión 5: caja de medialunas por pedido y almíbar como pregunta
       const def = defaults();
       if (!d.ingredients.some(i => i.id === 'i-caja-ml')) d.ingredients.push(def.ingredients.find(i => i.id === 'i-caja-ml'));
       def.products.forEach(dp => { if (dp.mlBox) { const p = d.products.find(x => x.id === dp.id); if (p && p.mlBox == null) p.mlBox = dp.mlBox; } });
       const al = d.preps.find(x => x.id === 'almibar'); if (al) al.ask = true;
-      d.v = 5; d.catUpdated = now(); APP.migrated = true;
+      d.v = 6; d.catUpdated = now(); APP.migrated = true;
     }
     const defBox = defaults().products.find(p => p.id === 'caja-navidad'), box = d.products.find(p => p.id === 'caja-navidad');
     if (defBox && box && !box.flavors) { Object.assign(box, { box: defBox.box, flavorPrep: defBox.flavorPrep, classic: defBox.classic, flavors: defBox.flavors }); d.catUpdated = now(); APP.migrated = true; }
@@ -1300,6 +1303,7 @@
         out.push({ t: `${ingQty(id, n)} de ${ig.name}`, d: `${money(ig.price)} por ${ig.unit} + ${Math.round(GS() * 100)}% gastos`, c });
       }
     });
+    if (scrapCost(p)) { const pr = prep(p.scraps.prep), f = num(p.scraps.cost); out.push({ t: `Masa de ${pr.name.replace(/^masa de /i, '')} (recorte${p.scraps.g ? ', ' + p.scraps.g : ''})`, d: `${qtyFmt(f)} de la masa de una ${sing(pr.unit)} × ${moneyU(recipeUnitCost(pr))}${mult !== 1 ? ' × ' + qtyFmt(mult) : ''}`, c: scrapCost(p) * mult }); }
     if (num(p.extra)) out.push({ t: 'Otros costos', d: 'cargado en el producto', c: num(p.extra) * mult });
     return out;
   }

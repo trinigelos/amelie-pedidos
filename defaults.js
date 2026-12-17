@@ -2,7 +2,7 @@
    Precios de venta: www.amelie-argentina.com. Insumos y recetas: planillas de costos de amélie.
    Todo se puede editar desde la app (pestaña Recetas y Ajustes) y queda guardado ahí. */
 window.AMELIE_DEFAULTS = {
-  v: 5,
+  v: 6,
   settings: { gs: 0.15, markup: 0.8 },
 
   /* precio = € por unidad */
@@ -83,7 +83,7 @@ window.AMELIE_DEFAULTS = {
     { id: 'medialuna-unidad', cat: 'Panadería', name: 'Medialuna de manteca (suelta)', unit: 'unidad', price: 1.25, extra: 0, lead: 0, mlBox: 1,
       parts: [['medialunas', 1], ['almibar', 1]] },
     { id: 'factura-crema', cat: 'Panadería', name: 'Factura con crema pastelera', unit: 'unidad', price: 1.75, extra: 0, lead: 0, mlBox: 1,
-      scraps: { prep: 'medialunas', per: 4 },
+      scraps: { prep: 'medialunas', per: 4, cost: 0.81, g: '50–55 g' },
       parts: [['crema-pastelera', 40], ['almibar', 1]] },
     { id: 'medialuna-ddl', cat: 'Panadería', name: 'Medialuna con dulce de leche', unit: 'unidad', price: 1.75, extra: 0, lead: 0, mlBox: 1,
       parts: [['medialunas', 1], ['i-ddl', 0.04], ['almibar', 1]] },
