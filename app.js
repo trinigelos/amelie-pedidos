@@ -292,7 +292,7 @@
       const pr = prep(s.prep), m = preps.get(s.prep);
       const batches = m ? Math.ceil(m.qty / (num(pr.yield) || 1)) : 0;
       const need = Math.ceil(s.qty / s.per);
-      if (need > batches) warn.push(`${qtyFmt(s.qty)} ${s.name}: salen de los recortes (${s.per} por tanda de ${pr.name.toLowerCase()}). Necesitás ${need} ${need === 1 ? 'tanda' : 'tandas'} y para las medialunas pedidas alcanzan ${batches}.`);
+      if (need > batches) warn.push(`${qtyFmt(s.qty)} ${s.name}: salen de los recortes de ${pr.name.toLowerCase()} (${s.per} por tanda), así que necesitás ${need} tandas. Con las medialunas pedidas hacés ${batches} ${batches === 1 ? 'tanda' : 'tandas'}: te faltan ${need - batches}.`);
     });
     return { preps, make, warn, deliveries: ordersOn(day).filter(o => o.status !== 'cancelado') };
   }
@@ -796,7 +796,7 @@
   }
 
   /* ----- producción ----- */
-  function planHTML(day, compact) {
+  function planHTML(day, compact, noWarn) {
     const p = planFor(day);
     const rows = (map, kind) => Array.from(map.entries()).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([id, m]) => {
       const k = `${day}|${kind}|${id}`, dn = isDone(k);
@@ -815,7 +815,7 @@
       </div>`).join('');
     const empty = !p.preps.size && !p.make.size && !p.deliveries.length;
     if (empty) return `<p class="pl-empty">Nada para este día ✨</p>`;
-    return `${p.warn.map(w => `<p class="alert">⚠︎ ${esc(w)}</p>`).join('')}
+    return `${noWarn ? '' : p.warn.map(w => `<p class="alert">⚠︎ ${esc(w)}</p>`).join('')}
       ${p.preps.size ? `<h4>Pre-preparar</h4><div class="pl-list">${rows(p.preps, 'p')}</div>` : ''}
       ${p.make.size ? `<h4>Armar / hornear</h4><div class="pl-list">${rows(p.make, 'm')}</div>` : ''}
       ${p.deliveries.length && !compact ? `<h4>Entregas</h4><div class="pl-list">${del}</div>` : ''}`;
@@ -866,7 +866,7 @@
       pp.make.forEach((m, id) => { if (!isDone(`${d}|m|${id}`) && Array.from(m.dates).some(x => x >= day)) alerts.push(`Quedó pendiente del ${dayShort(d)}: ${m.name}`); });
     }
     const left = pending(mk).length + pending(pr).length + dl.filter(o => o.status !== 'entregado').length;
-    return { p, dl, alerts, left, html: planHTML(day) };
+    return { p, dl, alerts, left, html: planHTML(day, false, true) };
   }
   function briefText(day) {
     const p = planFor(day), lines = [`amélie · ${dayLong(day)}`];
