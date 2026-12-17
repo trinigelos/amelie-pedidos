@@ -62,8 +62,15 @@
   const ITER = 310000;
   async function deriveKey(pw, salt, iter = ITER) {
     const base = await crypto.subtle.importKey('raw', te.encode(pw), 'PBKDF2', false, ['deriveKey']);
-    return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: iter, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']);
   }
+  /* recordar en este equipo: guardo la clave (no la contraseña) */
+  const RK = 'amelie-pedidos:rk';
+  async function rememberKey() { try { const raw = new Uint8Array(await crypto.subtle.exportKey('raw', APP.key)); localStorage.setItem(RK, JSON.stringify({ salt: b64(APP.salt), k: b64(raw) })); } catch (e) { } }
+  const forgetKey = () => localStorage.removeItem(RK);
+  const remembered = () => { try { return JSON.parse(localStorage.getItem(RK)); } catch (e) { return null; } };
+  async function rememberedKey(salt) { const r = remembered(); if (!r || r.salt !== salt) return null; return crypto.subtle.importKey('raw', unb64(r.k), { name: 'AES-GCM' }, true, ['encrypt', 'decrypt']); }
+  async function sameKey(a, b) { const [x, y] = await Promise.all([a, b].map(k => crypto.subtle.exportKey('raw', k))); return b64(new Uint8Array(x)) === b64(new Uint8Array(y)); }
   async function encryptData(obj) {
     const iv = crypto.getRandomValues(new Uint8Array(12));
     const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, APP.key, te.encode(JSON.stringify(obj)));
@@ -75,6 +82,7 @@
   }
   async function keyForEnv(env) {
     if (APP.salt && b64(APP.salt) === env.salt) return APP.key;
+    if (!APP.pw) throw new Error('NEEDPW');
     return deriveKey(APP.pw, unb64(env.salt), env.iter || ITER);
   }
 
@@ -175,6 +183,7 @@
       await writeCache();
       setSync(APP.dirty ? 'error' : 'ok');
     } catch (e) {
+      if (e.message === 'NEEDPW') { forgetKey(); APP.dirty = false; lock(); return; }
       console.warn(e); setSync('error', e.message);
     } finally {
       APP.syncing = false;
@@ -191,7 +200,7 @@
       APP.data = merge(APP.data, rd); APP.sha = rem.sha;
       if (k !== APP.key) { APP.key = k; APP.salt = unb64(rem.env.salt); }
       await writeCache(); setSync('ok'); renderView();
-    } catch (e) { setSync('error', e.message); }
+    } catch (e) { if (e.message === 'NEEDPW') { forgetKey(); lock(); return; } setSync('error', e.message); }
   }
   function setSync(state, msg) {
     const el = $('#sync'); if (!el) return;
@@ -331,15 +340,21 @@
       gateLoading('Conectando…');
       try {
         const rem = await remoteGet();
-        if (rem) return gatePassword(rem, cache);
-        if (cache) return gatePassword(null, cache);
+        if (rem) return (await autoOpen(rem, cache)) || gatePassword(rem, cache);
+        if (cache) return (await autoOpen(null, cache)) || gatePassword(null, cache);
         return gateCreate();
       } catch (e) {
+        if (cache && await autoOpen(null, cache)) return;
         if (cache) return gatePassword(null, cache, 'No pude conectar con GitHub (' + e.message + '). Abro la copia guardada en este equipo; si el token venció, cambialo en Ajustes.');
         return gateConnect(e.message);
       }
     }
-    return cache ? gatePassword(null, cache) : gateCreate();
+    return cache ? ((await autoOpen(null, cache)) || gatePassword(null, cache)) : gateCreate();
+  }
+  async function autoOpen(rem, cache) {
+    const env = rem ? rem.env : cache.env;
+    try { const key = await rememberedKey(env.salt); if (!key) return false; await openWith(rem, cache, key, null); return true; }
+    catch (e) { forgetKey(); return false; }
   }
 
   function gateConnect(err) {
@@ -384,6 +399,7 @@
       <form id="g-form" class="g-form">
         ${note ? `<p class="g-note">${esc(note)}</p>` : ''}
         <label class="f"><span>Contraseña</span><input type="password" name="pw" autocomplete="current-password" required></label>
+        <label class="chk g-rem"><input type="checkbox" name="rem" checked> Recordarme en este equipo</label>
         <p class="g-err" id="g-err" hidden></p>
         <button class="btn primary big" type="submit">Entrar</button>
       </form>
@@ -395,23 +411,28 @@
       try {
         const env = rem ? rem.env : cache.env;
         const key = await deriveKey(pw, unb64(env.salt), env.iter || ITER);
-        let data = await decryptEnv(env, key);
-        APP.pw = pw; APP.key = key; APP.salt = unb64(env.salt); APP.sha = rem ? rem.sha : (cache && cache.sha) || null;
-        // si había cambios sin subir en este equipo, los combino
-        if (rem && cache && cache.dirty) {
-          try { const ck = cache.env.salt === env.salt ? key : await deriveKey(pw, unb64(cache.env.salt)); data = merge(await decryptEnv(cache.env, ck), data); APP.dirty = true; } catch (er) { }
-        }
-        if (!rem && cache && cache.dirty) APP.dirty = true;
-        APP.migrated = false; APP.data = upgrade(data); if (APP.migrated) APP.dirty = true;
-        enterApp();
-        if (APP.dirty) sync(); else { writeCache(); setSync(cfg.token ? 'ok' : 'local'); }
+        await openWith(rem, cache, key, pw);
+        if (e.target.rem.checked) rememberKey(); else forgetKey();
       } catch (er) {
         btn.disabled = false; btn.textContent = 'Entrar';
         const m = $('#g-err'); m.hidden = false; m.textContent = 'Contraseña incorrecta.';
         e.target.pw.select();
       }
     };
-    $('#g-reset').onclick = () => { if (confirm('¿Desconectar este dispositivo? (tus pedidos en GitHub no se borran)')) { localStorage.removeItem(CFG_KEY); localStorage.removeItem(CACHE_KEY); cfg = {}; boot(); } };
+    $('#g-reset').onclick = () => { if (confirm('¿Desconectar este dispositivo? (tus pedidos en GitHub no se borran)')) { localStorage.removeItem(CFG_KEY); localStorage.removeItem(CACHE_KEY); forgetKey(); cfg = {}; boot(); } };
+  }
+  async function openWith(rem, cache, key, pw) {
+        const env = rem ? rem.env : cache.env;
+        let data = await decryptEnv(env, key);
+        APP.pw = pw; APP.key = key; APP.salt = unb64(env.salt); APP.sha = rem ? rem.sha : (cache && cache.sha) || null;
+        // si había cambios sin subir en este equipo, los combino
+        if (rem && cache && cache.dirty) {
+          try { const ck = cache.env.salt === env.salt ? key : await deriveKey(pw || '', unb64(cache.env.salt)); data = merge(await decryptEnv(cache.env, ck), data); APP.dirty = true; } catch (er) { }
+        }
+        if (!rem && cache && cache.dirty) APP.dirty = true;
+        APP.migrated = false; APP.data = upgrade(data); if (APP.migrated) APP.dirty = true;
+        enterApp();
+        if (APP.dirty) sync(); else { writeCache(); setSync(cfg.token ? 'ok' : 'local'); }
   }
 
   function gateCreate() {
@@ -431,7 +452,7 @@
       $('button[type=submit]', f).disabled = true;
       APP.pw = f.pw.value; APP.salt = crypto.getRandomValues(new Uint8Array(16));
       APP.key = await deriveKey(APP.pw, APP.salt); APP.sha = null;
-      APP.data = freshData();
+      APP.data = freshData(); rememberKey();
       enterApp(); changed(); sync();
     };
   }
@@ -1442,9 +1463,10 @@
       </form>`);
     $('#cp').onsubmit = async e => {
       e.preventDefault(); const f = e.target, m = $('#cp-err');
-      if (f.old.value !== APP.pw) { m.hidden = false; m.textContent = 'La contraseña actual no es correcta.'; return; }
+      if (APP.pw ? f.old.value !== APP.pw : !(await sameKey(await deriveKey(f.old.value, APP.salt), APP.key))) { m.hidden = false; m.textContent = 'La contraseña actual no es correcta.'; return; }
       if (f.pw.value !== f.pw2.value) { m.hidden = false; m.textContent = 'Las contraseñas nuevas no coinciden.'; return; }
       APP.pw = f.pw.value; APP.salt = crypto.getRandomValues(new Uint8Array(16)); APP.key = await deriveKey(APP.pw, APP.salt);
+      if (remembered()) rememberKey();
       changed(); await sync(); closeSheet(); toast('Contraseña cambiada');
     };
   }
@@ -1623,7 +1645,7 @@
       if (a === 'pw') openPassword();
       if (a === 'export') exportData();
       if (a === 'import') $('#imp').click();
-      if (a === 'lock') lock();
+      if (a === 'lock') { forgetKey(); lock(); }
     }
   });
   view.addEventListener('change', e => {
@@ -1671,9 +1693,9 @@
   let hiddenAt = 0;
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') { hiddenAt = now(); if (APP.dirty) sync(); }
-    else if (APP.data) { if (hiddenAt && now() - hiddenAt > 30 * 60000) lock(); else pull(); }
+    else if (APP.data) { if (hiddenAt && now() - hiddenAt > 30 * 60000 && !remembered()) lock(); else pull(); }
   });
-  let idleT; const idle = () => { clearTimeout(idleT); idleT = setTimeout(() => { if (APP.data) lock(); }, 30 * 60000); };
+  let idleT; const idle = () => { clearTimeout(idleT); idleT = setTimeout(() => { if (APP.data && !remembered()) lock(); }, 30 * 60000); };
   ['click', 'keydown', 'touchstart'].forEach(ev => document.addEventListener(ev, idle, { passive: true })); idle();
   window.addEventListener('beforeunload', e => { if (APP.dirty && cfg.token) { sync(); e.preventDefault(); e.returnValue = ''; } });
 

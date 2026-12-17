@@ -409,3 +409,4 @@ body.is-dragging .edge{display:flex}
 .xs-g span{background:rgba(255,255,255,.14);border-radius:99px;padding:5px 11px;font-size:14px}
 .xs-g b{font-family:var(--f-d)}
 @media (min-width:760px){ .flv-g{grid-template-columns:repeat(3,minmax(0,1fr))} }
+.g-rem{justify-content:flex-start;margin:2px 0 4px}
