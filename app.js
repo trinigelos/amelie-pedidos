@@ -872,18 +872,25 @@
       if (isAsk(pr)) return `<label class="pl-row ask${dn ? ' done' : ''}"><input type="checkbox" data-done="${esc(k)}"${dn ? ' checked' : ''}>
         <span class="pl-n">¿Tenés ${esc(pr.name.toLowerCase())}?${para ? `<small>${esc(para)}</small>` : ''}</span></label>`;
       if (m.scraps || m.pid === 'medialunas') {
-        const fact = (m.scraps || []).reduce((a, sc) => a + sc.qty, 0), y = m.yield || 1;
-        const need = Math.max(Math.ceil(Math.round(m.qty / y * 100) / 100), ...(m.scraps || []).map(sc => Math.ceil(sc.qty / sc.per)));
-        const tot = m.qty + fact, box = Math.ceil(tot / 12 - 1e-9);
-        const d2 = [];
-        if (m.qty) d2.push(`${qtyFmt(m.qty)} ${m.qty === 1 ? 'medialuna' : 'medialunas'}${m.by.size > 1 ? ' ('  + Array.from(m.by.entries()).map(([n, q]) => `${qtyFmt(q)} ${/dulce/i.test(n) ? 'con dulce de leche' : 'de manteca'}`).join(' · ') + ')' : ''}`);
-        (m.scraps || []).forEach(sc => d2.push(`${qtyFmt(sc.qty)} ${/crema/i.test(sc.name) ? 'facturas con crema' : sc.name.toLowerCase()} (de los recortes)`));
-        m.ings.forEach((q, iid) => d2.push(`${ingName(iid)}: ${ingQty(iid, q)}`));
-        d2.push(`Masa: ${need} ${need === 1 ? 'tanda' : 'tandas'} · ${box} ${box === 1 ? 'caja' : 'cajas'}`);
-        const rec = `<button type="button" class="rec-link" data-recipe="${m.pid}" data-scale="${need}">receta</button>`;
-        return `<label class="pl-row big${dn ? ' done' : ''}"><input type="checkbox" data-done="${esc(k)}"${dn ? ' checked' : ''}>
-          <span class="pl-q">${qtyFmt(tot)}<small>${tot === 1 ? 'pieza' : 'piezas'}</small></span>
-          <span class="pl-n">🥐 Medialunas${fact ? ' y facturas' : ''}${para ? `<small>${esc(para)}</small>` : ''}${d2.map(d => `<small class="pl-det">${esc(d)}</small>`).join('')}</span>${rec}</label>`;
+        const y = m.yield || 1, tandas = Math.ceil(Math.round(m.qty / y * 100) / 100);
+        const row = (key, q, unit, title, lines, scale) => { const kk = `${day}|p|${key}`, dd = isDone(kk);
+          return `<label class="pl-row big${dd ? ' done' : ''}"><input type="checkbox" data-done="${esc(kk)}"${dd ? ' checked' : ''}>
+          <span class="pl-q">${qtyFmt(q)}<small>${esc(unit)}</small></span>
+          <span class="pl-n">${title}${para ? `<small>${esc(para)}</small>` : ''}${lines.map(d => `<small class="pl-det">${esc(d)}</small>`).join('')}</span>${scale ? `<button type="button" class="rec-link" data-recipe="${m.pid}" data-scale="${scale}">receta</button>` : ''}</label>`; };
+        let out = '';
+        if (m.qty) {
+          const l1 = [];
+          if (m.by.size > 1) l1.push(Array.from(m.by.entries()).map(([n, q]) => `${qtyFmt(q)} ${/dulce/i.test(n) ? 'con dulce de leche' : 'de manteca'}`).join(' · '));
+          m.ings.forEach((q, iid) => l1.push(`${ingName(iid)}: ${ingQty(iid, q)}`));
+          l1.push(`Masa: ${tandas} ${tandas === 1 ? 'tanda' : 'tandas'} (salen ${qtyFmt(tandas * y)})`);
+          out += row(id, m.qty, m.qty === 1 ? 'medialuna' : 'medialunas', '🥐 Medialunas', l1, tandas);
+        }
+        (m.scraps || []).forEach(sc => {
+          const need = Math.ceil(sc.qty / sc.per), l2 = [`Salen de los recortes de la masa (${sc.per} por tanda)`];
+          l2.push(need > tandas ? `⚠︎ Para ${qtyFmt(sc.qty)} necesitás recortes de ${need} tandas; con las medialunas hacés ${tandas}` : `Te alcanzan los recortes de las ${tandas} tandas`);
+          out += row(id + ':' + sc.pid, sc.qty, sc.qty === 1 ? 'factura' : 'facturas', `🥮 ${esc(sc.name)}`, l2, 0);
+        });
+        return out;
       }
       const sub = [batchText(m), para].filter(Boolean).join(' · ');
       const det = [];
@@ -923,7 +930,7 @@
       </div>`).join('');
     const empty = !(mainList ? mainList.length : p.preps.size) && !p.make.size && !p.deliveries.length;
     if (empty && !mainList) return `<p class="pl-empty">Nada para este día ✨</p>`;
-    return `${noWarn ? '' : p.warn.map(w => `<p class="alert">⚠︎ ${esc(w)}</p>`).join('')}
+    return `${true ? '' : p.warn.map(w => `<p class="alert">⚠︎ ${esc(w)}</p>`).join('')}
       ${mainList ? (mainList.length ? `<h4>${day === todayS() ? "Preparar hoy para mañana" : "Preparar este día"}</h4><div class="pl-list">${prepRowsL(mainList)}</div>` : '') : p.preps.size ? `<h4>Preparar para lo que viene</h4><div class="pl-list">${prepRows(day, p)}</div>` : ''}
       ${p.make.size ? `<h4>Armar / hornear</h4><div class="pl-list">${rows(p.make, 'm')}</div>` : ''}
       ${p.deliveries.length && !compact ? `<h4>Entregas</h4><div class="pl-list">${del}</div>` : ''}`;
@@ -967,7 +974,7 @@
     const dl = p.deliveries;
     const pending = arr => arr.filter(([id]) => !isDone(`${day}|${arr === mk ? 'm' : 'p'}|${id}`));
     const mk = Array.from(p.make.entries()), pr = Array.from(p.preps.entries());
-    const alerts = [...p.warn];
+    const alerts = [];
     dl.forEach(o => {
       const t = totals(o);
       if (o.status !== 'entregado' && t.due > 0.001) alerts.push(`${o.client}: cobrar ${money(t.due)}`);
