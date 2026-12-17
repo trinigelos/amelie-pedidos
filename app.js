@@ -204,7 +204,7 @@
   const defaults = () => JSON.parse(JSON.stringify(window.AMELIE_DEFAULTS));
   function freshData() {
     const d = defaults();
-    return { v: 3, settings: d.settings, ingredients: d.ingredients, products: d.products, preps: d.preps, orders: [], done: {}, catUpdated: now() };
+    return { v: 4, settings: d.settings, ingredients: d.ingredients, products: d.products, preps: d.preps, orders: [], done: {}, catUpdated: now() };
   }
   const D = () => APP.data;
   const normName = x => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim();
@@ -460,6 +460,15 @@
       fix('medialuna-ddl', 0.03, 0.04, 'i-ddl');
       fix('alfajor-brownie', 10, 5, 'tapas-brownie'); fix('alfajor-brownie-blanco', 10, 5, 'tapas-brownie'); fix('alfajor-brownie-u', 2, 1, 'tapas-brownie');
       d.v = 3; d.catUpdated = now(); APP.migrated = true;
+    }
+    if (d.v < 4) { // versión 4: alfajor brownie = 20 g ddl + 10 g chocolate
+      const def = defaults();
+      ['alfajor-brownie', 'alfajor-brownie-blanco', 'alfajor-brownie-u'].forEach(id => {
+        const p = d.products.find(x => x.id === id), dp = def.products.find(x => x.id === id);
+        if (p && dp && (p.parts || []).every(([r]) => r === 'tapas-brownie' || r === 'i-ddl')) p.parts = JSON.parse(JSON.stringify(dp.parts));
+      });
+      const tb = d.preps.find(x => x.id === 'tapas-brownie'); if (tb && /se suma en cada producto/.test(tb.notes || '')) tb.notes = def.preps.find(x => x.id === 'tapas-brownie').notes;
+      d.v = 4; d.catUpdated = now(); APP.migrated = true;
     }
     const defBox = defaults().products.find(p => p.id === 'caja-navidad'), box = d.products.find(p => p.id === 'caja-navidad');
     if (defBox && box && !box.flavors) { Object.assign(box, { box: defBox.box, flavorPrep: defBox.flavorPrep, classic: defBox.classic, flavors: defBox.flavors }); d.catUpdated = now(); APP.migrated = true; }

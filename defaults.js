@@ -2,7 +2,7 @@
    Precios de venta: www.amelie-argentina.com. Insumos y recetas: planillas de costos de amélie.
    Todo se puede editar desde la app (pestaña Recetas y Ajustes) y queda guardado ahí. */
 window.AMELIE_DEFAULTS = {
-  v: 3,
+  v: 4,
   settings: { gs: 0.15, markup: 0.8 },
 
   /* precio = € por unidad */
@@ -69,7 +69,7 @@ window.AMELIE_DEFAULTS = {
     { id: 'torta-nuez', name: 'Torta de nuez (ø24)', unit: 'tortas', yield: 1, lead: 1,
       items: [['i-huevo', 4], ['i-azucar', 0.2], ['i-nuez', 0.22], ['i-ddl', 0.3], ['i-crema', 0.2], ['i-bandeja24', 1], ['i-caja24', 1]] },
     { id: 'tapas-brownie', name: 'Tapas de brownie', unit: 'alfajores', yield: 30, lead: 1,
-      notes: 'Masa de brownie (la misma de la marquise XL): salen 30 alfajores. El dulce de leche se suma en cada producto.',
+      notes: 'Masa de brownie (la misma de la marquise XL): salen 30 alfajores. Cada alfajor lleva además 20 g de dulce de leche y 10 g de chocolate (se suman en el producto).',
       items: [['i-harina', 0.13], ['i-manteca', 0.2], ['i-bano-choco', 0.2], ['i-azucar', 0.24], ['i-huevo', 3]] },
     { id: 'rellenos-navidad', name: 'Alfajores navideños', unit: 'alfajores', yield: 1, lead: 1, cost: 0.9, notes: 'Costo aproximado: €0,90 por alfajor.', items: [] },
     { id: 'base-helado', name: 'Helado de DDL', unit: 'potes', yield: 1, lead: 2, cost: 0, items: [] }
@@ -97,11 +97,11 @@ window.AMELIE_DEFAULTS = {
     { id: 'alfajor-mardel-u', cat: 'Alfajores', name: 'Alfajor Mardel (suelto)', unit: 'unidad', price: 1, extra: 0, lead: 0,
       parts: [['mardel', 1]] },
     { id: 'alfajor-brownie', cat: 'Alfajores', name: 'Alfajor brownie (5 pz)', unit: 'caja', price: 10, extra: 0, lead: 0,
-      parts: [['tapas-brownie', 5], ['i-ddl', 0.06]] },
+      parts: [['tapas-brownie', 5], ['i-ddl', 0.1], ['i-bano-choco', 0.05]] },
     { id: 'alfajor-brownie-blanco', cat: 'Alfajores', name: 'Alfajor brownie blanco (5 pz)', unit: 'caja', price: 10, extra: 0, lead: 0,
-      parts: [['tapas-brownie', 5], ['i-ddl', 0.06]] },
+      parts: [['tapas-brownie', 5], ['i-ddl', 0.1], ['i-choco-blanco', 0.05]] },
     { id: 'alfajor-brownie-u', cat: 'Alfajores', name: 'Alfajor brownie (suelto)', unit: 'unidad', price: 2, extra: 0, lead: 0,
-      parts: [['tapas-brownie', 1], ['i-ddl', 0.012]] },
+      parts: [['tapas-brownie', 1], ['i-ddl', 0.02], ['i-bano-choco', 0.01]] },
     { id: 'caja-navidad', cat: 'Alfajores', name: 'Caja de Navidad (7 alfajores)', unit: 'caja', price: 20, extra: 0, lead: 0,
       parts: [['rellenos-navidad', 7]],
       box: 7, flavorPrep: 'rellenos-navidad', classic: ['bonobon', 'nutella', 'brownierojo', 'frutal', 'praline', 'chocotorta', 'lemon'],
