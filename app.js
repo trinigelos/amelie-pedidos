@@ -28,6 +28,7 @@
   const dayShort = s => { const d = parseD(s); return `${DOW[d.getDay()]} ${d.getDate()} ${MON[d.getMonth()]}`; };
   const dayLong = s => { const d = parseD(s); return `${DOWL[d.getDay()]} ${d.getDate()} de ${MON[d.getMonth()]}`; };
 
+  const PAY = { efectivo: '💶 Efectivo', fineco: '🏦 Fineco', revolut: '💳 Revolut' };
   const STATUS = {
     pedido: 'Pedido', listo: 'Listo', entregado: 'Entregado', cancelado: 'Cancelado'
   };
@@ -133,6 +134,9 @@
     (local.orders || []).forEach(o => { const r = map.get(o.id); if (!r || (o.updated || 0) > (r.updated || 0)) map.set(o.id, o); });
     const cutoff = now() - 90 * 864e5;
     out.orders = Array.from(map.values()).filter(o => !(o.deleted && (o.updated || 0) < cutoff));
+    const cm = new Map(); (remote.clients || []).forEach(c => cm.set(c.id, c));
+    (local.clients || []).forEach(c => { const r = cm.get(c.id); if (!r || (c.updated || 0) > (r.updated || 0)) cm.set(c.id, c); });
+    out.clients = Array.from(cm.values());
     if ((local.catUpdated || 0) > (remote.catUpdated || 0)) { out.products = local.products; out.preps = local.preps; out.ingredients = local.ingredients; out.settings = local.settings; out.catUpdated = local.catUpdated; }
     out.done = { ...(remote.done || {}) };
     Object.entries(local.done || {}).forEach(([k, v]) => { const r = out.done[k]; if (!r || v.t > r.t) out.done[k] = v; });
@@ -203,6 +207,20 @@
     return { v: 2, settings: d.settings, ingredients: d.ingredients, products: d.products, preps: d.preps, orders: [], done: {}, catUpdated: now() };
   }
   const D = () => APP.data;
+  const normName = x => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim();
+  const clients = () => (D().clients || []).filter(c => !c.deleted);
+  const clientByName = n => clients().find(c => normName(c.name) === normName(n));
+  const clientOf = o => (o.clientId && clients().find(c => c.id === o.clientId)) || clientByName(o.client);
+  const ordersOf = c => live().filter(o => o.clientId === c.id || (!o.clientId && normName(o.client) === normName(c.name)));
+  function upsertClient(o) {
+    if (!o.client || !o.client.trim()) return;
+    D().clients = D().clients || [];
+    let c = (o.clientId && D().clients.find(x => x.id === o.clientId && !x.deleted)) || clientByName(o.client);
+    if (!c) { c = { id: 'c-' + uid(), name: o.client.trim(), phone: '', address: '', notes: '' }; D().clients.push(c); }
+    if (o.phone) c.phone = o.phone;
+    if (o.address && !o.pickup) { c.address = o.address; if (o.dist && o.dist.q === o.address) c.dist = o.dist; }
+    c.updated = now(); o.clientId = c.id;
+  }
   const prod = id => D().products.find(p => p.id === id);
   const prep = id => D().preps.find(p => p.id === id);
   const ing = id => D().ingredients.find(p => p.id === id);
@@ -424,6 +442,16 @@
       d.v = 2; d.catUpdated = now(); APP.migrated = true;
     }
     d.settings = d.settings || { gs: 0.15, markup: 0.8 };
+    if (!d.clients) {
+      d.clients = [];
+      d.orders.filter(o => !o.deleted && o.client).sort((a, b) => (a.created || 0) - (b.created || 0)).forEach(o => {
+        let c = d.clients.find(x => normName(x.name) === normName(o.client));
+        if (!c) { c = { id: 'c-' + uid(), name: o.client.trim(), phone: '', address: '', notes: '', updated: now() }; d.clients.push(c); }
+        if (o.phone) c.phone = o.phone; if (o.address && !o.pickup) { c.address = o.address; if (o.dist) c.dist = o.dist; }
+        o.clientId = c.id;
+      });
+      APP.migrated = true;
+    }
     return d;
   }
 
@@ -448,14 +476,15 @@
   function renderView() {
     if (!APP.data) return;
     const v = APP.view;
-    $('#weekbar').hidden = ['set', 'hoy', 'rec'].includes(v);
-    $('#fab').hidden = ['set', 'rec'].includes(v);
+    $('#weekbar').hidden = ['set', 'hoy', 'rec', 'cli'].includes(v);
+    $('#fab').hidden = ['set', 'rec', 'cli'].includes(v);
     renderRange();
     if (v === 'hoy') renderToday();
     else if (v === 'week') renderWeek();
     else if (v === 'prod') renderProd();
     else if (v === 'rec') renderRecipes();
     else if (v === 'num') renderNum();
+    else if (v === 'cli') renderClients();
     else renderSet();
   }
 
@@ -642,12 +671,85 @@
     return r;
   }
 
+  /* ----- clientes ----- */
+  APP.cliQ = '';
+  function clientStats(c) {
+    const os = ordersOf(c).filter(o => o.status !== 'cancelado');
+    const tot = os.reduce((s, o) => s + totals(o).total, 0), due = os.reduce((s, o) => s + totals(o).due, 0);
+    const last = os.map(o => o.date).sort().pop();
+    return { n: os.length, tot, due, last };
+  }
+  function renderClients() {
+    const q = normName(APP.cliQ);
+    const list = clients().filter(c => !q || normName(c.name + ' ' + c.phone + ' ' + c.address).includes(q)).sort((a, b) => a.name.localeCompare(b.name));
+    $('#view').innerHTML = `
+      <div class="cli">
+        <div class="cli-top"><input type="search" id="cli-q" placeholder="Buscar por nombre, teléfono o calle…" value="${esc(APP.cliQ)}"><button class="btn primary" data-newcli>＋ Cliente</button></div>
+        <p class="hint left">${clients().length} ${clients().length === 1 ? 'cliente' : 'clientes'}. Se guardan solas cuando cargás un pedido.</p>
+        <div class="clist">${list.map(c => { const s = clientStats(c); return `
+          <button class="ccard" data-cli="${c.id}">
+            <span class="cc-av">${esc((c.name || '?').trim()[0] || '?').toUpperCase()}</span>
+            <span class="cc-n">${esc(c.name)}<small>${[c.phone, c.address].filter(Boolean).map(esc).join(' · ') || 'sin datos de contacto'}</small></span>
+            <span class="cc-s">${s.n ? `${s.n} ${s.n === 1 ? 'pedido' : 'pedidos'}<small>${money(s.tot)}${s.due > 0.001 ? ` · <b>debe ${money(s.due)}</b>` : ''}</small>` : '<small>sin pedidos</small>'}</span>
+          </button>`; }).join('') || '<p class="pl-empty">No encontré clientes con esa búsqueda.</p>'}</div>
+      </div>`;
+    const qi = $('#cli-q');
+    qi.oninput = () => { APP.cliQ = qi.value; const pos = qi.selectionStart; renderClients(); const n = $('#cli-q'); n.focus(); n.setSelectionRange(pos, pos); };
+  }
+  function openClient(id) {
+    const isNew = !id;
+    const c = isNew ? { id: 'c-' + uid(), name: '', phone: '', address: '', notes: '' } : { ...clients().find(x => x.id === id) };
+    const os = isNew ? [] : ordersOf(c).sort((a, b) => b.date.localeCompare(a.date));
+    const s = isNew ? null : clientStats(c);
+    const ph = String(c.phone || '').replace(/[^\d]/g, '');
+    openSheet(`
+      <div class="sh-h"><h2>${isNew ? 'Nuevo cliente' : esc(c.name)}</h2><button class="x" data-close>✕</button></div>
+      <form class="sh-b" id="cf" autocomplete="off">
+        ${s && s.n ? `<div class="tot"><div><span>Pedidos</span><b>${s.n}</b></div><div><span>Gastó</span><b>${money(s.tot)}</b></div><div class="${s.due > 0.001 ? 'd' : ''}"><span>Debe</span><b>${money(s.due)}</b></div><div><span>Último</span><b>${s.last ? dayShort(s.last).replace(/^\S+ /, '') : '—'}</b></div></div>` : ''}
+        <label class="f"><span>Nombre</span><input name="name" value="${esc(c.name)}" required></label>
+        <label class="f"><span>Teléfono</span><input name="phone" type="tel" value="${esc(c.phone)}" placeholder="+39 …"></label>
+        <label class="f"><span>Dirección</span><input name="address" value="${esc(c.address)}" placeholder="Calle y número (ciudad solo si no es Reggio)">${c.dist && c.dist.q === c.address && !c.dist.err ? `<small class="f-sub dist">🚗 ${qtyFmt(c.dist.km)} km desde amélie</small>` : ''}</label>
+        <label class="f"><span>Notas</span><textarea name="notes" rows="2" placeholder="Alergias, cómo le gusta, cumpleaños…">${esc(c.notes || '')}</textarea></label>
+        ${os.length ? `<h4 class="r-h4">Pedidos</h4><div class="chist">${os.map(o => `<button type="button" class="ch-r" data-order="${o.id}"><span class="ch-d">${dayShort(o.date)}</span><span class="ch-i">${esc(itemsText(o))}</span><span class="ch-t">${money(totals(o).total)}</span></button>`).join('')}</div>` : ''}
+      </form>
+      <div class="sh-f">
+        ${isNew ? '' : '<button class="btn danger" id="c-del">Eliminar</button>'}
+        ${ph.length >= 6 ? `<a class="btn" href="https://wa.me/${ph}" target="_blank" rel="noopener">WhatsApp</a>` : ''}
+        ${isNew ? '' : '<button class="btn" id="c-order">＋ Pedido</button>'}
+        <button class="btn primary" id="c-save">Guardar</button>
+      </div>`);
+    const f = $('#cf');
+    const save = () => {
+      if (!f.name.value.trim()) { f.name.focus(); return false; }
+      const other = clientByName(f.name.value);
+      if (other && other.id !== c.id) { alert(`Ya tenés un cliente que se llama "${other.name}".`); return false; }
+      const oldName = c.name;
+      Object.assign(c, { name: f.name.value.trim(), phone: f.phone.value.trim(), address: f.address.value.trim(), notes: f.notes.value, updated: now() });
+      D().clients = D().clients || [];
+      const i = D().clients.findIndex(x => x.id === c.id);
+      if (i >= 0) D().clients[i] = c; else D().clients.push(c);
+      // si cambió el nombre, actualizo sus pedidos
+      if (oldName && oldName !== c.name) live().forEach(o => { if (o.clientId === c.id || normName(o.client) === normName(oldName)) { o.client = c.name; o.clientId = c.id; o.updated = now(); } });
+      changed(); return true;
+    };
+    $('#c-save').onclick = () => { if (save()) { closeSheet(); renderView(); toast('Guardado en tus clientes'); } };
+    if (!isNew) {
+      $('#c-order').onclick = () => { if (save()) openOrder(null, todayS(), c); };
+      $('#c-del').onclick = () => {
+        if (!confirm(`¿Eliminar a ${c.name} de tus clientes? Sus pedidos no se borran.`)) return;
+        const x = D().clients.find(y => y.id === c.id); x.deleted = true; x.updated = now();
+        changed(); closeSheet(); renderView();
+      };
+    }
+    f.addEventListener('click', e => { const r = e.target.closest('[data-order]'); if (r) openOrder(r.dataset.order); });
+  }
+
   /* ----- semana ----- */
   function cardHTML(o) {
     const t = totals(o);
     const flags = [];
     if (o.status !== 'pedido') flags.push(`<span class="chip st">${STATUS[o.status]}</span>`);
-    if (o.status !== 'cancelado') flags.push(t.due > 0.001 ? `<span class="chip due">Debe ${money(t.due)}</span>` : `<span class="chip ok">Pagado</span>`);
+    if (o.status !== 'cancelado') flags.push(t.due > 0.001 ? `<span class="chip due">Debe ${money(t.due)}</span>` : `<span class="chip ok">Pagado${o.payMethod ? ' · ' + PAY[o.payMethod].split(' ')[1] : ''}</span>`);
     return `<article class="card st-${o.status}" data-id="${o.id}" tabindex="0">
       <div class="c-top">${o.time ? `<span class="c-time">${esc(o.time)}</span>` : ''}<span class="c-name">${esc(o.client || 'Sin nombre')}</span><span class="c-total">${money(t.total)}</span></div>
       <div class="c-items">${esc(itemsText(o)) || '<i>sin productos</i>'}</div>
@@ -773,10 +875,10 @@
     if (APP.numMode === 'month') { const m = parseD(addDays(APP.week, 3)); from = ymd(new Date(m.getFullYear(), m.getMonth(), 1)); to = ymd(new Date(m.getFullYear(), m.getMonth() + 1, 0)); }
     else { from = APP.week; to = addDays(APP.week, 6); }
     const os = live().filter(o => o.date >= from && o.date <= to && o.status !== 'cancelado');
-    const s = { t: 0, c: 0, p: 0, d: 0, paid: 0 };
+    const s = { t: 0, c: 0, p: 0, d: 0, paid: 0 }, byPay = {};
     const byP = new Map(); let noCost = new Set();
     for (const o of os) {
-      const x = totals(o); s.t += x.total; s.c += x.cost; s.p += x.profit; s.d += x.due; s.paid += x.paid;
+      const x = totals(o); s.t += x.total; s.c += x.cost; s.p += x.profit; s.d += x.due; s.paid += x.paid; if (x.paid > 0) { const k = o.payMethod || 'sin'; byPay[k] = (byPay[k] || 0) + x.paid; }
       for (const l of o.items) {
         const p = l.pid && prod(l.pid); const k = p ? p.id : 'free:' + l.name;
         const m = byP.get(k) || { name: p ? p.name : l.name, q: 0, rev: 0, cost: 0 };
@@ -796,6 +898,7 @@
         <div class="tile"><span>Cobrado</span><b>${money(s.paid)}</b></div>
         <div class="tile warn"><span>A cobrar</span><b>${money(s.d)}</b></div>
       </div>
+      ${Object.keys(byPay).length ? `<div class="paysum">${Object.entries(byPay).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<span>${k === 'sin' ? 'Sin indicar' : PAY[k]} <b>${money(v)}</b></span>`).join('')}</div>` : ''}
       ${noCost.size ? `<p class="note">⚠︎ Costo incompleto (falta alguna receta): ${Array.from(noCost).map(esc).join(', ')}. La ganancia va a dar más alta de lo real hasta que cargues esas recetas en <a href="#" data-goto="rec">Recetas</a>.</p>` : ''}
       <h3 class="sec-t">Por producto</h3>
       ${list.length ? `<div class="ptable">
@@ -845,10 +948,11 @@
     D().products.forEach(p => { (cats[p.cat || 'Otros'] = cats[p.cat || 'Otros'] || []).push(p); });
     return Object.entries(cats).map(([c, ps]) => `<optgroup label="${esc(c)}">${ps.map(p => `<option value="${p.id}">${esc(p.name)} — ${money(p.price)}</option>`).join('')}</optgroup>`).join('');
   }
-  function openOrder(id, day) {
+  function openOrder(id, day, preset) {
     const o = id && D().orders.find(x => x.id === id);
     draft = o ? JSON.parse(JSON.stringify(o)) : { id: uid(), client: '', phone: '', address: '', pickup: false, date: day || todayS(), time: '', items: [], ship: 0, disc: 0, paid: false, deposit: 0, status: 'pedido', notes: '', created: now() };
-    const clients = Array.from(new Set(live().map(x => x.client).filter(Boolean))).sort();
+    if (preset && !o) Object.assign(draft, { client: preset.name, phone: preset.phone || '', address: preset.address || '', clientId: preset.id, dist: preset.dist && preset.dist.q === preset.address ? preset.dist : undefined });
+    const cl = clients().map(c => c.name).sort((a, b) => a.localeCompare(b));
     openSheet(`
       <div class="sh-h"><h2>${o ? 'Pedido' : 'Nuevo pedido'}</h2><button class="x" data-close aria-label="Cerrar">✕</button></div>
       <form class="sh-b" id="of" autocomplete="off">
@@ -856,8 +960,8 @@
           <div id="paste-box" hidden><textarea id="paste-text" rows="5" placeholder="Pegá acá el mensaje (WhatsApp, Instagram…). Ej:&#10;Hola! Soy Lucía&#10;Para el sábado a las 10&#10;2 docenas de medialunas y un lemon pie&#10;Via Roma 3&#10;+39 333 1234567"></textarea>
           <div class="paste-act"><button type="button" class="btn primary" id="paste-go">Completar pedido</button><button type="button" class="btn" id="paste-cancel">Cancelar</button></div></div>
           <p class="paste-res" id="paste-res" hidden></p></div>
-        <label class="f"><span>Cliente</span><input name="client" list="clients" value="${esc(draft.client)}" placeholder="Nombre" required></label>
-        <datalist id="clients">${clients.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
+        <label class="f"><span>Cliente</span><input name="client" list="clients" value="${esc(draft.client)}" placeholder="Nombre (elegí de tus clientes o escribí uno nuevo)" required><small class="f-sub" id="cli-hint"></small></label>
+        <datalist id="clients">${cl.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
         <div class="row2">
           <label class="f"><span>Teléfono</span><input name="phone" type="tel" value="${esc(draft.phone)}" placeholder="+39 …"></label>
           <label class="f"><span>Hora</span><input name="time" type="time" value="${esc(draft.time)}"></label>
@@ -882,6 +986,8 @@
           <label class="chk"><input type="checkbox" name="paid"${draft.paid ? ' checked' : ''}> Pagado completo</label>
           <label class="f"><span>Seña €</span><input name="deposit" inputmode="decimal" value="${draft.deposit || ''}" placeholder="0"${draft.paid ? ' disabled' : ''}></label>
         </div>
+        <div class="f"><span>Paga con</span>
+          <div class="seg small" id="paym">${Object.entries(PAY).map(([k, v]) => `<button type="button" data-pm="${k}" class="${draft.payMethod === k ? 'on' : ''}">${v}</button>`).join('')}</div></div>
         <label class="f"><span>Notas</span><textarea name="notes" rows="2" placeholder="Alergias, dedicatoria, cómo entregar…">${esc(draft.notes)}</textarea></label>
         <div class="tot" id="tot"></div>
       </form>
@@ -903,10 +1009,18 @@
       renderTotals();
     };
     f.addEventListener('input', sync2);
+    const fillFromClient = force => {
+      const c = clientByName(f.client.value); if (!c) return false;
+      if (c.phone && (force || !f.phone.value)) f.phone.value = c.phone;
+      if (c.address && (force || !f.address.value)) { f.address.value = c.address; if (c.dist && c.dist.q === c.address) draft.dist = c.dist; }
+      if (c.notes && !f.notes.value && !draft.notes) f.notes.value = c.notes;
+      draft.clientId = c.id; sync2(); runDist();
+      const t = $('#cli-hint'); if (t) { const n = ordersOf(c).filter(o => o.id !== draft.id).length; t.textContent = n ? `Ya es cliente · ${n} ${n === 1 ? 'pedido anterior' : 'pedidos anteriores'}` : 'Ya es cliente'; }
+      return true;
+    };
     f.addEventListener('change', e => {
       if (e.target.name === 'client') {
-        const prev = live().filter(x => x.client === f.client.value.trim()).sort((a, b) => b.created - a.created)[0];
-        if (prev) { if (!f.phone.value) f.phone.value = prev.phone || ''; if (!f.address.value) f.address.value = prev.address || ''; sync2(); }
+        fillFromClient(false);
       }
     });
     const showDist = () => {
@@ -931,11 +1045,12 @@
       if (r.phone) { f.phone.value = r.phone; got.push('teléfono'); }
       if (r.date) { f.date.value = r.date; got.push('fecha (' + dayShort(r.date) + ')'); } else miss.push('fecha');
       if (r.time) { f.time.value = r.time; got.push('hora'); }
-      if (r.pickup) { draft.pickup = true; $('#pick button').forEach(b => b.classList.toggle('on', b.dataset.pk === '1')); $('#addr-f span').textContent = 'Dónde retira (opcional)'; got.push('retira'); }
+      if (r.pickup) { draft.pickup = true; $$('#pick button').forEach(b => b.classList.toggle('on', b.dataset.pk === '1')); $('#addr-f span').textContent = 'Dónde retira (opcional)'; got.push('retira'); }
       if (r.address) { f.address.value = r.address; got.push('dirección'); } else if (!r.pickup && !f.address.value) miss.push('dirección');
       r.items.forEach(x => { const p = prod(x.pid); const e = draft.items.find(l => l.pid === p.id); if (e) e.qty = num(e.qty) + x.qty; else draft.items.push({ pid: p.id, name: p.name, qty: x.qty, price: p.price }); });
       if (r.items.length) got.push(r.items.length + (r.items.length === 1 ? ' producto' : ' productos')); else miss.push('productos');
       if (r.notes.length) { f.notes.value = (f.notes.value ? f.notes.value + '\n' : '') + r.notes.join('\n'); got.push('notas'); }
+      if (clientByName(f.client.value)) { fillFromClient(false); got.push('datos de cliente'); const k = miss.indexOf('dirección'); if (k >= 0 && f.address.value) miss.splice(k, 1); }
       sync2(); renderLines(); runDist();
       pbox.hidden = true; $('#paste-open').hidden = false; $('#paste-open').textContent = '📋 Pegar otro mensaje';
       pres.hidden = false; pres.innerHTML = '✓ Entendí: ' + esc(got.join(', ') || 'nada') + (miss.length ? '<br><b>Falta o no entendí: ' + esc(miss.join(', ')) + '</b>. Completalo a mano.' : '') + '<br><small>Revisá todo antes de guardar.</small>';
@@ -944,6 +1059,7 @@
     f.addEventListener('submit', e => { e.preventDefault(); saveOrder(); });
     f.addEventListener('click', e => {
       const dd = e.target.closest('[data-dd]'); if (dd) { f.date.value = addDays(f.date.value || draft.date, +dd.dataset.dd); sync2(); }
+      const pm = e.target.closest('[data-pm]'); if (pm) { draft.payMethod = draft.payMethod === pm.dataset.pm ? '' : pm.dataset.pm; $$('#paym button').forEach(b => b.classList.toggle('on', b.dataset.pm === draft.payMethod)); }
       const st = e.target.closest('[data-st]'); if (st) { draft.status = st.dataset.st; $$('#stat button').forEach(b => b.classList.toggle('on', b === st)); }
       const pk = e.target.closest('[data-pk]'); if (pk) { draft.pickup = pk.dataset.pk === '1'; $$('#pick button').forEach(b => b.classList.toggle('on', b === pk)); $('#addr-f span').textContent = draft.pickup ? 'Dónde retira (opcional)' : 'Domicilio'; }
     });
@@ -999,6 +1115,7 @@
     draft.items = draft.items.filter(l => num(l.qty) > 0 && (l.pid || l.name.trim()));
     if (!f.client.value.trim()) { f.client.focus(); f.client.classList.add('bad'); return; }
     draft.updated = now();
+    upsertClient(draft);
     const i = D().orders.findIndex(x => x.id === draft.id);
     if (i >= 0) D().orders[i] = draft; else D().orders.push(draft);
     const wk = mondayOf(draft.date), moved = wk !== APP.week;
@@ -1419,6 +1536,8 @@
     const gt = t.closest('[data-goto]'); if (gt) { e.preventDefault(); return setView(gt.dataset.goto); }
     const pr = t.closest('[data-prod]'); if (pr) return openProduct(pr.dataset.prod);
     if (t.closest('[data-newprod]')) return openProduct(null);
+    const cc = t.closest('[data-cli]'); if (cc) return openClient(cc.dataset.cli);
+    if (t.closest('[data-newcli]')) return openClient(null);
     const rc = t.closest('[data-recipe]'); if (rc) { e.preventDefault(); return openRecipe(rc.dataset.recipe, rc.dataset.scale); }
     if (t.closest('[data-newrecipe]')) return openRecipe(null);
     const ie = t.closest('[data-ingedit]'); if (ie) return openIngredient(ie.dataset.ingedit);
@@ -1460,7 +1579,7 @@
     const o = D().orders.find(x => x.id === id); if (!o) return;
     o.status = o.status === 'entregado' ? 'pedido' : 'entregado'; o.updated = now(); changed(); renderView();
   }
-  $$('#tabs button, #gear').forEach(b => b.onclick = () => setView(b.dataset.view));
+  $$('#tabs button, #gear, #people').forEach(b => b.onclick = () => setView(b.dataset.view));
   $('#prev').onclick = () => changeWeek(-1);
   $('#next').onclick = () => changeWeek(1);
   $('#today').onclick = () => { APP.week = mondayOf(todayS()); renderView(); };
