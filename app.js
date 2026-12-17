@@ -204,7 +204,7 @@
   const defaults = () => JSON.parse(JSON.stringify(window.AMELIE_DEFAULTS));
   function freshData() {
     const d = defaults();
-    return { v: 2, settings: d.settings, ingredients: d.ingredients, products: d.products, preps: d.preps, orders: [], done: {}, catUpdated: now() };
+    return { v: 3, settings: d.settings, ingredients: d.ingredients, products: d.products, preps: d.preps, orders: [], done: {}, catUpdated: now() };
   }
   const D = () => APP.data;
   const normName = x => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim();
@@ -451,6 +451,16 @@
       d.v = 2; d.catUpdated = now(); APP.migrated = true;
     }
     d.settings = d.settings || { gs: 0.15, markup: 0.8 };
+    if ((d.v || 1) < 3) { // versión 3: brownie, caja de navidad y medialuna con ddl
+      const def = defaults(), dp = id => def.preps.find(x => x.id === id), up = id => d.preps.find(x => x.id === id);
+      const tb = up('tapas-brownie'); if (tb && !(tb.items || []).length) Object.assign(tb, dp('tapas-brownie'), { name: tb.name });
+      const al = up('almibar'); if (al && !(al.items || []).length && !num(al.cost)) Object.assign(al, dp('almibar'), { name: al.name });
+      const rn = up('rellenos-navidad'); if (rn && !(rn.items || []).length && !num(rn.cost)) { rn.cost = 0.9; rn.notes = dp('rellenos-navidad').notes; }
+      const fix = (pid, from, to, ref) => { const p = d.products.find(x => x.id === pid); if (!p) return; (p.parts || []).forEach(pt => { if (pt[0] === ref && num(pt[1]) === from) pt[1] = to; }); };
+      fix('medialuna-ddl', 0.03, 0.04, 'i-ddl');
+      fix('alfajor-brownie', 10, 5, 'tapas-brownie'); fix('alfajor-brownie-blanco', 10, 5, 'tapas-brownie'); fix('alfajor-brownie-u', 2, 1, 'tapas-brownie');
+      d.v = 3; d.catUpdated = now(); APP.migrated = true;
+    }
     const defBox = defaults().products.find(p => p.id === 'caja-navidad'), box = d.products.find(p => p.id === 'caja-navidad');
     if (defBox && box && !box.flavors) { Object.assign(box, { box: defBox.box, flavorPrep: defBox.flavorPrep, classic: defBox.classic, flavors: defBox.flavors }); d.catUpdated = now(); APP.migrated = true; }
     if (!d.clients) {
