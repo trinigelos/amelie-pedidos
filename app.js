@@ -36,7 +36,7 @@
   const APP = {
     data: null, key: null, salt: null, pw: null, sha: null,
     dirty: false, syncing: false, again: false,
-    week: mondayOf(todayS()), view: 'week', numMode: 'week'
+    week: mondayOf(todayS()), view: 'hoy', numMode: 'week'
   };
   const CFG_KEY = 'amelie-pedidos:cfg';
   const CACHE_KEY = 'amelie-pedidos:cache';
@@ -133,10 +133,10 @@
     (local.orders || []).forEach(o => { const r = map.get(o.id); if (!r || (o.updated || 0) > (r.updated || 0)) map.set(o.id, o); });
     const cutoff = now() - 90 * 864e5;
     out.orders = Array.from(map.values()).filter(o => !(o.deleted && (o.updated || 0) < cutoff));
-    if ((local.catUpdated || 0) > (remote.catUpdated || 0)) { out.products = local.products; out.preps = local.preps; out.catUpdated = local.catUpdated; }
+    if ((local.catUpdated || 0) > (remote.catUpdated || 0)) { out.products = local.products; out.preps = local.preps; out.ingredients = local.ingredients; out.settings = local.settings; out.catUpdated = local.catUpdated; }
     out.done = { ...(remote.done || {}) };
     Object.entries(local.done || {}).forEach(([k, v]) => { const r = out.done[k]; if (!r || v.t > r.t) out.done[k] = v; });
-    return out;
+    return upgrade(out);
   }
 
   /* ---------- guardar / sincronizar ---------- */
@@ -197,15 +197,28 @@
   }
 
   /* ---------- datos ---------- */
+  const defaults = () => JSON.parse(JSON.stringify(window.AMELIE_DEFAULTS));
   function freshData() {
-    const d = JSON.parse(JSON.stringify(window.AMELIE_DEFAULTS));
-    return { v: 1, products: d.products, preps: d.preps, orders: [], done: {}, catUpdated: now() };
+    const d = defaults();
+    return { v: 2, settings: d.settings, ingredients: d.ingredients, products: d.products, preps: d.preps, orders: [], done: {}, catUpdated: now() };
   }
   const D = () => APP.data;
   const prod = id => D().products.find(p => p.id === id);
   const prep = id => D().preps.find(p => p.id === id);
+  const ing = id => D().ingredients.find(p => p.id === id);
   const live = () => D().orders.filter(o => !o.deleted);
-  const productCost = p => (num(p.extra)) + (p.parts || []).reduce((s, [id, q]) => { const pr = prep(id); return s + (pr ? num(pr.cost) * num(q) : 0); }, 0);
+  const GS = () => num((D().settings || {}).gs);
+  /* costo de una tanda de receta: insumos + gastos indirectos + mano de obra */
+  function recipeBatch(pr) {
+    const sub = (pr.items || []).reduce((s, [id, q]) => { const i = ing(id); return s + (i ? num(i.price) * num(q) : 0); }, 0);
+    const gs = sub * GS();
+    return { sub, gs, labor: num(pr.labor), total: sub + gs + num(pr.labor) };
+  }
+  const recipeUnitCost = pr => (pr.items && pr.items.length) ? recipeBatch(pr).total / Math.max(num(pr.yield) || 1, 1e-9) : num(pr.cost);
+  const partCost = (id, q) => { const pr = prep(id); if (pr) return recipeUnitCost(pr) * num(q); const i = ing(id); return i ? num(i.price) * num(q) * (1 + GS()) : 0; };
+  const partUnit = id => { const pr = prep(id); if (pr) return pr.unit; const i = ing(id); return i ? i.unit : ''; };
+  const productCost = p => num(p.extra) + (p.parts || []).reduce((s, [id, q]) => s + partCost(id, q), 0);
+  const hasCost = p => productCost(p) > 0;
   const lineCost = l => { const p = l.pid && prod(l.pid); return (p ? productCost(p) : num(l.cost)) * num(l.qty); };
   function totals(o) {
     const sub = o.items.reduce((s, l) => s + num(l.price) * num(l.qty), 0);
@@ -219,7 +232,7 @@
 
   /* plan de producción para un día */
   function planFor(day) {
-    const preps = new Map(), make = new Map();
+    const preps = new Map(), make = new Map(), scraps = [];
     for (const o of live()) {
       if (o.status === 'cancelado' || o.status === 'entregado' && o.date < day) continue;
       for (const l of o.items) {
@@ -234,14 +247,47 @@
         for (const [pid, q] of p.parts || []) {
           const pr = prep(pid); if (!pr) continue;
           if (addDays(o.date, -num(pr.lead)) === day) {
-            const m = preps.get(pid) || { name: pr.name, unit: pr.unit, qty: 0, dates: new Set() };
+            const m = preps.get(pid) || { name: pr.name, unit: pr.unit, qty: 0, dates: new Set(), yield: num(pr.yield) || 1 };
             m.qty += num(q) * num(l.qty); m.dates.add(o.date); preps.set(pid, m);
           }
         }
+        // facturas que salen de recortes de otra masa
+        if (p.scraps && prep(p.scraps.prep) && addDays(o.date, -num(prep(p.scraps.prep).lead)) === day) {
+          scraps.push({ pid: p.id, name: p.name, qty: num(l.qty), prep: p.scraps.prep, per: num(p.scraps.per) || 1 });
+        }
       }
     }
-    return { preps, make, deliveries: ordersOn(day).filter(o => o.status !== 'cancelado') };
+    // ¿alcanzan los recortes?
+    const warn = [];
+    const byPrep = {};
+    scraps.forEach(s => { const k = s.prep + '|' + s.pid; byPrep[k] = byPrep[k] || { ...s, qty: 0 }; byPrep[k].qty += s.qty; });
+    Object.values(byPrep).forEach(s => {
+      const pr = prep(s.prep), m = preps.get(s.prep);
+      const batches = m ? Math.ceil(m.qty / (num(pr.yield) || 1)) : 0;
+      const need = Math.ceil(s.qty / s.per);
+      if (need > batches) warn.push(`${qtyFmt(s.qty)} ${s.name}: salen de los recortes (${s.per} por tanda de ${pr.name.toLowerCase()}). Necesitás ${need} ${need === 1 ? 'tanda' : 'tandas'} y para las medialunas pedidas alcanzan ${batches}.`);
+    });
+    return { preps, make, warn, deliveries: ordersOn(day).filter(o => o.status !== 'cancelado') };
   }
+  /* insumos necesarios entre dos fechas (según el día en que se prepara cada receta) */
+  function shoppingFor(from, to) {
+    const need = new Map();
+    for (let d = from; d <= to; d = addDays(d, 1)) {
+      const p = planFor(d);
+      p.preps.forEach((m, pid) => {
+        const pr = prep(pid); if (!pr || !(pr.items || []).length) return;
+        const f = m.qty / (num(pr.yield) || 1);
+        pr.items.forEach(([iid, q]) => need.set(iid, (need.get(iid) || 0) + num(q) * f));
+      });
+    }
+    // insumos que van directo en productos (ej. dulce de leche en medialunas)
+    live().forEach(o => {
+      if (o.status === 'cancelado' || o.date < from || o.date > to) return;
+      o.items.forEach(l => { const p = l.pid && prod(l.pid); if (!p) return; (p.parts || []).forEach(([id, q]) => { if (ing(id)) need.set(id, (need.get(id) || 0) + num(q) * num(l.qty)); }); });
+    });
+    return Array.from(need.entries()).map(([id, q]) => ({ ing: ing(id), q })).filter(x => x.ing).sort((a, b) => a.ing.name.localeCompare(b.ing.name));
+  }
+  const batchText = m => { const y = m.yield || 1; if (y <= 1) return ''; const b = Math.round(m.qty / y * 100) / 100; if (b % 1 === 0) return `${b} ${b === 1 ? 'tanda' : 'tandas'}`; return `${qtyFmt(b)} tandas (hacés ${Math.ceil(b)})`; };
   const isDone = k => !!(D().done[k] && D().done[k].v);
   const setDone = (k, v) => { D().done[k] = { v, t: now() }; changed(); };
 
@@ -329,7 +375,7 @@
           try { const ck = cache.env.salt === env.salt ? key : await deriveKey(pw, unb64(cache.env.salt)); data = merge(await decryptEnv(cache.env, ck), data); APP.dirty = true; } catch (er) { }
         }
         if (!rem && cache && cache.dirty) APP.dirty = true;
-        APP.data = upgrade(data);
+        APP.migrated = false; APP.data = upgrade(data); if (APP.migrated) APP.dirty = true;
         enterApp();
         if (APP.dirty) sync(); else { writeCache(); setSync(cfg.token ? 'ok' : 'local'); }
       } catch (er) {
@@ -363,8 +409,21 @@
     };
   }
 
+  const OLD_PREPS = ['masa-manteca', 'almibar', 'crema-pastelera', 'ddl', 'tapas-maicena', 'tapas-choco', 'tapas-brownie', 'rellenos-navidad', 'base-helado', 'masa-sablee', 'crema-limon', 'merengue', 'base-marquise', 'bizcocho-carrot', 'frosting', 'bizcocho-nuez'];
   function upgrade(d) {
     d.products = d.products || []; d.preps = d.preps || []; d.orders = d.orders || []; d.done = d.done || {};
+    if (!d.ingredients) { // versión 1 → 2: insumos y recetas
+      const def = defaults();
+      d.ingredients = def.ingredients; d.settings = def.settings;
+      const custom = d.preps.filter(p => !OLD_PREPS.includes(p.id));
+      d.preps = def.preps.concat(custom.filter(c => !def.preps.some(x => x.id === c.id)));
+      const old = d.products;
+      d.products = def.products.map(p => { const o = old.find(x => x.id === p.id); return o ? { ...p, name: o.name, price: o.price, cat: o.cat, extra: o.extra || 0 } : p; })
+        .concat(old.filter(o => !def.products.some(p => p.id === o.id)));
+      d.products.forEach(p => { p.parts = (p.parts || []).filter(([id]) => d.preps.some(x => x.id === id) || d.ingredients.some(x => x.id === id)); });
+      d.v = 2; d.catUpdated = now(); APP.migrated = true;
+    }
+    d.settings = d.settings || { gs: 0.15, markup: 0.8 };
     return d;
   }
 
@@ -382,18 +441,20 @@
 
   function setView(v) {
     APP.view = v;
-    $$('#tabs button').forEach(b => b.classList.toggle('on', b.dataset.view === v));
+    $$('[data-view]').forEach(b => b.classList.toggle('on', b.dataset.view === v));
     renderView(); window.scrollTo(0, 0);
   }
 
   function renderView() {
     if (!APP.data) return;
     const v = APP.view;
-    $('#weekbar').hidden = v === 'set';
-    $('#fab').hidden = v === 'set';
+    $('#weekbar').hidden = ['set', 'hoy', 'rec'].includes(v);
+    $('#fab').hidden = ['set', 'rec'].includes(v);
     renderRange();
-    if (v === 'week') renderWeek();
+    if (v === 'hoy') renderToday();
+    else if (v === 'week') renderWeek();
     else if (v === 'prod') renderProd();
+    else if (v === 'rec') renderRecipes();
     else if (v === 'num') renderNum();
     else renderSet();
   }
@@ -416,6 +477,40 @@
     renderView();
   }
 
+  /* ----- distancia (OpenStreetMap, sin cuenta ni clave) ----- */
+  const ORIGIN = 'Via Renato Serra 5, 42123 Reggio Emilia, Italia (v2)';
+  async function geocode(q, st) {
+    const qs = st ? 'street=' + encodeURIComponent(st.street) + '&city=' + encodeURIComponent(st.city) : 'q=' + encodeURIComponent(q);
+    const r = await fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=it&accept-language=it&addressdetails=1&' + qs);
+    if (!r.ok) throw new Error('mapa no disponible');
+    const j = await r.json(); const x = j[0]; if (!x) return null; const a = x.address || {}; const lbl = [[a.road, a.house_number].filter(Boolean).join(' '), a.city || a.town || a.village || a.county].filter(Boolean).join(', '); return { lat: +x.lat, lon: +x.lon, label: lbl || x.display_name };
+  }
+  const withCity = a => { const parts = a.split(',').map(x => x.trim()).filter(Boolean); const last = parts[parts.length - 1] || ''; return parts.length > 1 && /[a-zà-ú]{3}/i.test(last.replace(/\d+/g, '')) ? a + ', Italia' : a + ', Reggio Emilia, Italia'; };
+  async function distanceTo(address) {
+    try {
+      const st = D().settings;
+      if (!st.origin || st.origin.q !== ORIGIN) { const o = await geocode('', { street: 'Via Renato Serra 5', city: 'Reggio Emilia' }) || await geocode(ORIGIN); if (!o) throw new Error('no encuentro el origen'); st.origin = { ...o, q: ORIGIN }; }
+      const parts = address.split(',').map(x => x.trim()).filter(Boolean);
+      const hasCity = withCity(address).endsWith(address + ', Italia');
+      const street = parts[0], city = hasCity ? parts[parts.length - 1].replace(/^\d{5}\s*/, '') : 'Reggio Emilia';
+      let dst = await geocode('', { street, city });
+      if (!dst) dst = await geocode(withCity(address));
+      if (!dst) return { err: 'No encontré esa dirección en el mapa. Probá con calle, número y ciudad.' };
+      const label = dst.label;
+      try {
+        const r = await fetch(`https://router.project-osrm.org/route/v1/driving/${st.origin.lon},${st.origin.lat};${dst.lon},${dst.lat}?overview=false`);
+        const j = await r.json(); const rt = j.routes && j.routes[0];
+        if (rt) return { km: Math.round(rt.distance / 100) / 10, min: rt.duration / 60, road: true, label };
+      } catch (e) { }
+      const R = 6371, toR = x => x * Math.PI / 180, dLa = toR(dst.lat - st.origin.lat), dLo = toR(dst.lon - st.origin.lon);
+      const h = Math.sin(dLa / 2) ** 2 + Math.cos(toR(st.origin.lat)) * Math.cos(toR(dst.lat)) * Math.sin(dLo / 2) ** 2;
+      return { km: Math.round(2 * R * Math.asin(Math.sqrt(h)) * 10) / 10, road: false, label };
+    } catch (e) { return { err: 'No pude calcular la distancia (¿sin internet?).' }; }
+  }
+  const normS = x => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z ]/g, ' ').replace(/\b(via|viale|piazza|vicolo|strada|largo|corso|v|p|za)\b/g, ' ').replace(/\s+/g, ' ').trim();
+  const streetMatches = (addr, label) => { const a = normS(String(addr).split(',')[0]), l = normS(String(label).split(',')[0]); return !a || !l || l.includes(a) || a.includes(l); };
+  const distTag = o => (!o.pickup && o.dist && !o.dist.err && o.dist.q === o.address) ? ` · <b class=km>${qtyFmt(o.dist.km)} km</b>` : '';
+
   /* ----- semana ----- */
   function cardHTML(o) {
     const t = totals(o);
@@ -425,7 +520,7 @@
     return `<article class="card st-${o.status}" data-id="${o.id}" tabindex="0">
       <div class="c-top">${o.time ? `<span class="c-time">${esc(o.time)}</span>` : ''}<span class="c-name">${esc(o.client || 'Sin nombre')}</span><span class="c-total">${money(t.total)}</span></div>
       <div class="c-items">${esc(itemsText(o)) || '<i>sin productos</i>'}</div>
-      ${o.address ? `<div class="c-addr">${o.pickup ? '🏠' : '📍'} ${esc(o.address)}</div>` : o.pickup ? '<div class="c-addr">🏠 Retira</div>' : ''}
+      ${o.address ? `<div class="c-addr">${o.pickup ? '🏠' : '📍'} ${esc(o.address)}${distTag(o)}</div>` : o.pickup ? '<div class="c-addr">🏠 Retira</div>' : ''}
       <div class="c-flags">${flags.join('')}</div>
     </article>`;
   }
@@ -462,18 +557,22 @@
     const rows = (map, kind) => Array.from(map.entries()).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([id, m]) => {
       const k = `${day}|${kind}|${id}`, dn = isDone(k);
       const fors = Array.from(m.dates).sort().filter(x => x !== day).map(dayShort);
+      const bt = kind === 'p' ? batchText(m) : '';
+      const sub = [bt, fors.length ? 'para ' + fors.join(', ') : ''].filter(Boolean).join(' · ');
+      const rec = kind === 'p' && prep(id) && (prep(id).items || []).length ? `<button type="button" class="rec-link" data-recipe="${id}" data-scale="${m.qty / (m.yield || 1)}">receta</button>` : '';
       return `<label class="pl-row${dn ? ' done' : ''}"><input type="checkbox" data-done="${esc(k)}"${dn ? ' checked' : ''}>
-        <span class="pl-q">${qtyFmt(m.qty)}<small>${esc(m.unit)}</small></span>
-        <span class="pl-n">${esc(m.name)}${fors.length ? `<small>para ${fors.join(', ')}</small>` : ''}</span></label>`;
+        <span class="pl-q">${qtyFmt(m.qty)}<small>${esc(m.qty === 1 ? sing(m.unit) : m.unit)}</small></span>
+        <span class="pl-n">${esc(m.name)}${sub ? `<small>${esc(sub)}</small>` : ''}</span>${rec}</label>`;
     }).join('');
     const del = p.deliveries.map(o => `<div class="pl-del${o.status === 'entregado' ? ' done' : ''}" data-id="${o.id}">
         <span class="pl-dt">${esc(o.time || '—')}</span>
-        <span class="pl-dn"><b>${esc(o.client)}</b>${o.address ? `<small>${o.pickup ? '🏠' : '📍'} ${esc(o.address)}</small>` : ''}<small>${esc(itemsText(o))}</small></span>
+        <span class="pl-dn"><b>${esc(o.client)}</b>${o.address ? `<small>${o.pickup ? '🏠' : '📍'} ${esc(o.address)}${distTag(o)}</small>` : ''}<small>${esc(itemsText(o))}</small></span>
         <button class="mini${o.status === 'entregado' ? ' on' : ''}" data-deliver="${o.id}">${o.status === 'entregado' ? '✓ Entregado' : 'Entregar'}</button>
       </div>`).join('');
     const empty = !p.preps.size && !p.make.size && !p.deliveries.length;
     if (empty) return `<p class="pl-empty">Nada para este día ✨</p>`;
-    return `${p.preps.size ? `<h4>Pre-preparar</h4><div class="pl-list">${rows(p.preps, 'p')}</div>` : ''}
+    return `${p.warn.map(w => `<p class="alert">⚠︎ ${esc(w)}</p>`).join('')}
+      ${p.preps.size ? `<h4>Pre-preparar</h4><div class="pl-list">${rows(p.preps, 'p')}</div>` : ''}
       ${p.make.size ? `<h4>Armar / hornear</h4><div class="pl-list">${rows(p.make, 'm')}</div>` : ''}
       ${p.deliveries.length && !compact ? `<h4>Entregas</h4><div class="pl-list">${del}</div>` : ''}`;
   }
@@ -486,8 +585,55 @@
       html += `<section class="pday${day === t ? ' today' : ''}${day < t ? ' past' : ''}">
         <h3>${dayLong(day)}${day === t ? ' <span class="tag">hoy</span>' : ''}</h3>${planHTML(day)}</section>`;
     }
-    html += `</div><p class="hint">Las cantidades salen de cada producto (Ajustes → Productos). Los días de anticipación de cada preparación también se cambian en Ajustes.</p>`;
+    const shop = shoppingFor(APP.week, addDays(APP.week, 6));
+    html += `</div>
+      <h3 class="sec-t">🛒 Insumos para esta semana</h3>
+      ${shop.length ? `<div class="ptable shop">${shop.map(x => `<div class="pt-r"><span class="pt-n">${esc(x.ing.name)}</span><span>${qtyFmt(Math.round(x.q * 1000) / 1000)} ${esc(x.ing.unit)}</span><span>${money(x.q * num(x.ing.price))}</span></div>`).join('')}</div>` : '<p class="pl-empty">Todavía no hay recetas para preparar esta semana.</p>'}
+      <p class="hint">Las cantidades salen de las recetas (pestaña Recetas) y de lo que lleva cada producto (Ajustes → Productos).</p>`;
     $('#view').innerHTML = html;
+  }
+
+  /* ----- hoy / mañana ----- */
+  function dayBrief(day, isToday) {
+    const p = planFor(day);
+    const dl = p.deliveries;
+    const pending = arr => arr.filter(([id]) => !isDone(`${day}|${arr === mk ? 'm' : 'p'}|${id}`));
+    const mk = Array.from(p.make.entries()), pr = Array.from(p.preps.entries());
+    const alerts = [...p.warn];
+    dl.forEach(o => {
+      const t = totals(o);
+      if (o.status !== 'entregado' && t.due > 0.001) alerts.push(`${o.client}: cobrar ${money(t.due)}`);
+      if (!o.pickup && !o.address) alerts.push(`${o.client}: falta el domicilio`);
+    });
+    // cosas que debían estar hechas antes y siguen sin tachar
+    if (isToday) for (let i = 1; i <= 3; i++) {
+      const d = addDays(day, -i), pp = planFor(d);
+      pp.preps.forEach((m, id) => { if (!isDone(`${d}|p|${id}`) && Array.from(m.dates).some(x => x >= day)) alerts.push(`Quedó pendiente del ${dayShort(d)}: ${qtyFmt(m.qty)} ${m.unit} de ${m.name}`); });
+      pp.make.forEach((m, id) => { if (!isDone(`${d}|m|${id}`) && Array.from(m.dates).some(x => x >= day)) alerts.push(`Quedó pendiente del ${dayShort(d)}: ${m.name}`); });
+    }
+    const left = pending(mk).length + pending(pr).length + dl.filter(o => o.status !== 'entregado').length;
+    return { p, dl, alerts, left, html: planHTML(day) };
+  }
+  function briefText(day) {
+    const p = planFor(day), lines = [`amélie · ${dayLong(day)}`];
+    if (p.deliveries.length) { lines.push('', 'ENTREGAS'); p.deliveries.forEach(o => lines.push(`• ${o.time || '--:--'} ${o.client}${o.address ? ' — ' + o.address : o.pickup ? ' — retira' : ''}: ${itemsText(o)}`)); }
+    if (p.make.size) { lines.push('', 'ARMAR / HORNEAR'); p.make.forEach(m => lines.push(`• ${qtyFmt(m.qty)} ${m.name}`)); }
+    if (p.preps.size) { lines.push('', 'PREPARAR'); p.preps.forEach(m => { const b = batchText(m); lines.push(`• ${qtyFmt(m.qty)} ${m.unit} ${m.name}${b ? ' (' + b + ')' : ''}`); }); }
+    return lines.join('\n');
+  }
+  function renderToday() {
+    const t = todayS(), tm = addDays(t, 1);
+    const a = dayBrief(t, true), b = dayBrief(tm, false);
+    const block = (day, x, title) => `
+      <section class="brief${day === t ? ' today' : ''}">
+        <div class="br-h"><div><span class="br-k">${title}</span><h2>${dayLong(day)}</h2></div>
+          <div class="br-stats"><span><b>${x.dl.length}</b> ${x.dl.length === 1 ? 'entrega' : 'entregas'}</span><span><b>${x.left}</b> pendientes</span></div></div>
+        ${x.alerts.length ? `<div class="alerts">${x.alerts.map(s => `<p class="alert">⚠︎ ${esc(s)}</p>`).join('')}</div>` : ''}
+        ${x.html}
+        <div class="br-f"><button class="btn sm" data-share="${day}">Compartir resumen</button><button class="btn sm" data-goto-day="${day}">Ver en la semana</button></div>
+      </section>`;
+    $('#view').innerHTML = `<div class="briefs">${block(t, a, 'Hoy')}${block(tm, b, 'Mañana')}</div>
+      <p class="hint">Tachá lo que vas haciendo. Lo que te quede sin tachar te aparece como pendiente al día siguiente.</p>`;
   }
 
   /* ----- números ----- */
@@ -504,7 +650,7 @@
         const p = l.pid && prod(l.pid); const k = p ? p.id : 'free:' + l.name;
         const m = byP.get(k) || { name: p ? p.name : l.name, q: 0, rev: 0, cost: 0 };
         m.q += num(l.qty); m.rev += num(l.price) * num(l.qty); m.cost += lineCost(l); byP.set(k, m);
-        if (p && productCost(p) === 0) noCost.add(p.name);
+        if (p && (productCost(p) === 0 || missing(p).length)) noCost.add(p.name);
       }
     }
     const margin = s.t ? Math.round(s.p / s.t * 100) : 0;
@@ -519,7 +665,7 @@
         <div class="tile"><span>Cobrado</span><b>${money(s.paid)}</b></div>
         <div class="tile warn"><span>A cobrar</span><b>${money(s.d)}</b></div>
       </div>
-      ${noCost.size ? `<p class="note">⚠︎ Sin costo cargado: ${Array.from(noCost).map(esc).join(', ')}. La ganancia va a dar más alta de lo real hasta que cargues los costos en <a href="#" data-goto="set">Ajustes</a>.</p>` : ''}
+      ${noCost.size ? `<p class="note">⚠︎ Costo incompleto (falta alguna receta): ${Array.from(noCost).map(esc).join(', ')}. La ganancia va a dar más alta de lo real hasta que cargues esas recetas en <a href="#" data-goto="rec">Recetas</a>.</p>` : ''}
       <h3 class="sec-t">Por producto</h3>
       ${list.length ? `<div class="ptable">
         <div class="pt-h"><span>Producto</span><span>Cant.</span><span>Ventas</span><span>Ganancia</span></div>
@@ -538,10 +684,6 @@
       <div class="set">
         <section class="box"><div class="box-h"><h3>Productos</h3><button class="btn sm" data-newprod>＋ Producto</button></div>
           ${Object.entries(cats).map(([c, ps]) => `<h4>${esc(c)}</h4>${ps.map(p => { const c2 = productCost(p); return `<button class="srow" data-prod="${p.id}"><span>${esc(p.name)}</span><span class="sr-r">${money(p.price)}<small>${c2 ? 'costo ' + money(c2) : 'sin costo'}</small></span></button>`; }).join('')}`).join('')}
-        </section>
-        <section class="box"><div class="box-h"><h3>Preparaciones</h3><button class="btn sm" data-newprep>＋ Preparación</button></div>
-          <p class="hint left">Masa, almíbar, cremas… con cuántos días antes de la entrega hay que tenerlas listas.</p>
-          ${D().preps.map(p => `<button class="srow" data-prep="${p.id}"><span>${esc(p.name)}</span><span class="sr-r">${num(p.lead) ? num(p.lead) + (num(p.lead) === 1 ? ' día antes' : ' días antes') : 'el mismo día'}<small>${num(p.cost) ? money(p.cost) + ' / ' + esc(p.unit) : 'sin costo'}</small></span></button>`).join('')}
         </section>
         <section class="box"><h3>Seguridad y datos</h3>
           <div class="srow static"><span>Sincronización</span><span class="sr-r">${cfg.token ? `${esc(r.owner)}/${esc(r.repo)}` : 'Solo este equipo'}<small>${esc(APP.syncMsg || '')}</small></span></div>
@@ -589,7 +731,7 @@
           <div class="date-row"><button type="button" class="btn sq" data-dd="-1">‹</button><input name="date" type="date" value="${draft.date}" required><button type="button" class="btn sq" data-dd="1">›</button></div>
           <small class="f-sub" id="date-lbl">${dayLong(draft.date)}</small></label>
         <div class="seg small" id="pick"><button type="button" data-pk="0" class="${draft.pickup ? '' : 'on'}">📍 Envío</button><button type="button" data-pk="1" class="${draft.pickup ? 'on' : ''}">🏠 Retira</button></div>
-        <label class="f" id="addr-f"><span>${draft.pickup ? 'Dónde retira (opcional)' : 'Domicilio'}</span><input name="address" value="${esc(draft.address)}" placeholder="Calle, número, ciudad"></label>
+        <label class="f" id="addr-f"><span>${draft.pickup ? 'Dónde retira (opcional)' : 'Domicilio'}</span><input name="address" value="${esc(draft.address)}" placeholder="Calle y número (ciudad solo si no es Reggio)"><small class="f-sub dist" id="dist"></small></label>
 
         <div class="f"><span>Pedido</span>
           <div id="lines"></div>
@@ -622,6 +764,7 @@
       f.deposit.disabled = draft.paid; $('#date-lbl').textContent = dayLong(draft.date);
       const wa = $('#o-wa'), ph = draft.phone.replace(/[^\d]/g, '');
       wa.hidden = ph.length < 6; wa.href = 'https://wa.me/' + ph;
+      showDist();
       renderTotals();
     };
     f.addEventListener('input', sync2);
@@ -631,6 +774,20 @@
         if (prev) { if (!f.phone.value) f.phone.value = prev.phone || ''; if (!f.address.value) f.address.value = prev.address || ''; sync2(); }
       }
     });
+    const showDist = () => {
+      const el = $('#dist'); if (!el) return;
+      if (draft.pickup || !draft.address) { el.textContent = ''; return; }
+      const d = draft.dist;
+      el.innerHTML = d && d.q === draft.address ? (d.err ? '⚠︎ ' + esc(d.err) : `🚗 <b>${qtyFmt(d.km)} km</b>${d.min ? ' · ' + Math.round(d.min) + ' min' : ''} desde amélie${d.road ? '' : ' (en línea recta)'}<br><span class="dist-where">${streetMatches(draft.address, d.label) ? 'Encontré: ' : '⚠︎ Revisá, encontré: '}${esc(d.label || '')}</span>`) : '<span class="dist-where">Calculo la distancia al salir del campo…</span>';
+    };
+    const runDist = async () => {
+      if (draft.pickup || !draft.address || (draft.dist && draft.dist.q === draft.address)) return showDist();
+      const q = draft.address; $('#dist').innerHTML = '<span class="dist-where">Buscando la dirección…</span>';
+      const r = await distanceTo(q); if (draft.address !== q) return;
+      draft.dist = { ...r, q }; showDist(); if (D().orders.includes(draft)) { draft.updated = now(); changed(); renderView(); }
+    };
+    f.address.addEventListener('change', runDist);
+    f.address.addEventListener('blur', runDist);
     f.addEventListener('submit', e => { e.preventDefault(); saveOrder(); });
     f.addEventListener('click', e => {
       const dd = e.target.closest('[data-dd]'); if (dd) { f.date.value = addDays(f.date.value || draft.date, +dd.dataset.dd); sync2(); }
@@ -702,14 +859,14 @@
   function openProduct(id) {
     const p = id ? JSON.parse(JSON.stringify(prod(id))) : { id: 'p-' + uid(), cat: 'Otros', name: '', unit: 'unidad', price: 0, extra: 0, lead: 0, parts: [] };
     const cats = Array.from(new Set(D().products.map(x => x.cat)));
-    const prepOpts = sel => D().preps.map(x => `<option value="${x.id}"${x.id === sel ? ' selected' : ''}>${esc(x.name)} (${esc(x.unit)})</option>`).join('');
+    const prepOpts = sel => `<optgroup label="Recetas">${D().preps.map(x => `<option value="${x.id}"${x.id === sel ? ' selected' : ''}>${esc(x.name)} (${esc(x.unit)})</option>`).join('')}</optgroup><optgroup label="Insumos">${D().ingredients.map(x => `<option value="${x.id}"${x.id === sel ? ' selected' : ''}>${esc(x.name)} (${esc(x.unit)})</option>`).join('')}</optgroup>`;
     const drawCost = () => {
       const tmp = { ...p, price: num($('#pf').price.value), extra: num($('#pf').extra.value) };
       const c = productCost(tmp);
       $('#pcost').innerHTML = `Costo por ${esc(p.unit || 'unidad')}: <b>${money(c)}</b> · ganancia <b>${money(tmp.price - c)}</b>${tmp.price ? ` (${Math.round((tmp.price - c) / tmp.price * 100)}%)` : ''}`;
     };
     const draw = () => {
-      $('#parts').innerHTML = p.parts.map(([pid, q], i) => `<div class="part" data-i="${i}"><select data-k="0">${prepOpts(pid)}</select><input data-k="1" inputmode="decimal" value="${q}"><span class="u">${esc((prep(pid) || {}).unit || '')}</span><button type="button" class="ln-x" data-rm>✕</button></div>`).join('') || '<p class="ln-empty">Sin preparaciones.</p>';
+      $('#parts').innerHTML = p.parts.map(([pid, q], i) => `<div class="part" data-i="${i}"><select data-k="0">${prepOpts(pid)}</select><input data-k="1" inputmode="decimal" value="${q}"><span class="u">${esc(partUnit(pid))}</span><button type="button" class="ln-x" data-rm>✕</button></div>`).join('') || '<p class="ln-empty">No lleva recetas ni insumos.</p>';
       drawCost();
     };
     openSheet(`
@@ -723,7 +880,7 @@
           <label class="f"><span>Otros costos € <small>(caja, packaging…)</small></span><input name="extra" inputmode="decimal" value="${p.extra || 0}"></label></div>
         <label class="f"><span>Se arma / hornea</span><select name="lead">${[0, 1, 2, 3].map(n => `<option value="${n}"${num(p.lead) === n ? ' selected' : ''}>${n ? n + (n === 1 ? ' día antes' : ' días antes') : 'el mismo día'} de la entrega</option>`).join('')}</select></label>
         <div class="f"><span>Lleva (por cada ${esc(p.unit || 'unidad')})</span><div id="parts"></div>
-          <button type="button" class="btn sm" id="addpart">＋ Preparación</button></div>
+          <button type="button" class="btn sm" id="addpart">＋ Receta o insumo</button></div>
         <p class="pcost" id="pcost"></p>
       </form>
       <div class="sh-f">${id ? '<button class="btn danger" id="p-del">Eliminar</button>' : ''}<button class="btn primary" id="p-save">Guardar</button></div>`);
@@ -754,33 +911,175 @@
     draw();
   }
 
-  /* ----- preparación ----- */
-  function openPrep(id) {
-    const p = id ? { ...prep(id) } : { id: 'x-' + uid(), name: '', unit: 'g', lead: 1, cost: 0 };
-    const used = D().products.filter(x => (x.parts || []).some(([pid]) => pid === p.id)).map(x => x.name);
-    openSheet(`
-      <div class="sh-h"><h2>${id ? 'Preparación' : 'Nueva preparación'}</h2><button class="x" data-close>✕</button></div>
-      <form class="sh-b" id="xf">
-        <label class="f"><span>Nombre</span><input name="name" value="${esc(p.name)}" placeholder="Ej: Almíbar" required></label>
-        <div class="row2"><label class="f"><span>Se mide en</span><input name="unit" value="${esc(p.unit)}" placeholder="g, porciones, tapas…"></label>
-          <label class="f"><span>Costo € por unidad</span><input name="cost" inputmode="decimal" value="${p.cost || 0}"></label></div>
-        <label class="f"><span>Tenerla lista</span><select name="lead">${[0, 1, 2, 3, 4, 5, 7].map(n => `<option value="${n}"${num(p.lead) === n ? ' selected' : ''}>${n ? n + (n === 1 ? ' día antes' : ' días antes') : 'el mismo día'} de la entrega</option>`).join('')}</select></label>
-        <p class="hint left">Tip para el costo: si 1 kg de crema pastelera te cuesta €3, poné 0,003 por g.</p>
-        ${used.length ? `<p class="hint left">Se usa en: ${used.map(esc).join(', ')}.</p>` : ''}
-      </form>
-      <div class="sh-f">${id ? '<button class="btn danger" id="x-del">Eliminar</button>' : ''}<button class="btn primary" id="x-save">Guardar</button></div>`);
-    const f = $('#xf');
-    $('#x-save').onclick = () => {
-      if (!f.name.value.trim()) { f.name.focus(); return; }
-      Object.assign(p, { name: f.name.value.trim(), unit: f.unit.value.trim() || 'unidades', cost: num(f.cost.value), lead: num(f.lead.value) });
-      const i = D().preps.findIndex(x => x.id === p.id);
-      if (i >= 0) D().preps[i] = p; else D().preps.push(p);
-      D().catUpdated = now(); changed(); closeSheet(); renderView(); toast('Preparación guardada');
+  /* ----- recetas ----- */
+  const SING = { medialunas: 'medialuna', alfajores: 'alfajor', tortas: 'torta', porciones: 'porción', tapas: 'tapa', potes: 'pote', facturas: 'factura', unidades: 'unidad', bases: 'base' };
+  const sing = u => SING[u] || u;
+  const pct = n => Math.round(num(n) * 100) + '%';
+  const missing = p => (p.parts || []).map(([id]) => prep(id)).filter(pr => pr && !recipeUnitCost(pr)).map(pr => pr.name);
+  const moneyU = n => n > 0 && n < 0.1 ? '€' + n.toLocaleString('es-AR', { maximumFractionDigits: 4 }) : money(n);
+  const markupOf = pr => pr && pr.markup != null && pr.markup !== '' ? num(pr.markup) : num(D().settings.markup);
+
+  function renderRecipes() {
+    const st = D().settings;
+    const list = D().preps.slice().sort((a, b) => a.name.localeCompare(b.name));
+    const card = p => {
+      const has = (p.items || []).length, b = recipeBatch(p), u = recipeUnitCost(p);
+      return `<button class="rcard" data-recipe="${p.id}">
+        <span class="rc-n">${esc(p.name)}<small>${has ? `rinde ${qtyFmt(p.yield)} ${esc(num(p.yield) === 1 ? sing(p.unit) : p.unit)} · tanda ${money(b.total)}` : (num(p.cost) ? 'costo cargado a mano' : 'falta cargar la receta')}</small></span>
+        <span class="rc-c">${u ? moneyU(u) : '—'}<small>por ${esc(sing(p.unit))}</small></span></button>`;
     };
-    if (id) $('#x-del').onclick = () => {
-      if (!confirm(`¿Eliminar "${p.name}"? Se quita de los productos que la usan.`)) return;
-      D().preps = D().preps.filter(x => x.id !== p.id);
-      D().products.forEach(x => { x.parts = (x.parts || []).filter(([pid]) => pid !== p.id); });
+    const miss = Array.from(new Set(D().products.flatMap(missing)));
+    const rows = D().products.map(p => {
+      const c = productCost(p), g = num(p.price) - c, sug = c * (1 + num(st.markup));
+      return `<button class="pt-r prow" data-prod="${p.id}"><span class="pt-n">${esc(p.name)}</span><span>${money(p.price)}</span><span>${c ? money(c) + (missing(p).length ? '*' : '') : '—'}</span><span class="${g < 0 ? 'neg' : ''}">${c && !missing(p).length ? Math.round(g / (num(p.price) || 1) * 100) + '%' : '—'}</span></button>`;
+    }).join('');
+    $('#view').innerHTML = `
+      <div class="rec">
+        <section class="box"><div class="box-h"><h3>Recetas</h3><button class="btn sm" data-newrecipe>＋ Receta</button></div>
+          <div class="rlist">${list.map(card).join('')}</div>
+        </section>
+        <section class="box"><h3>Costo de cada producto</h3>
+          <p class="hint left">Sale de las recetas + ${pct(st.gs)} de gastos indirectos. Tocá un producto para cambiar qué lleva.</p>
+          <div class="ptable flat"><div class="pt-h"><span>Producto</span><span>Precio</span><span>Costo</span><span>Margen</span></div>${rows}</div>${miss.length ? `<p class="note">* Costo incompleto: faltan cargar las recetas de ${miss.map(esc).join(', ')}.</p>` : ''}
+        </section>
+        <section class="box"><div class="box-h"><h3>Precios de insumos</h3><button class="btn sm" data-newing>＋ Insumo</button></div>
+          <p class="hint left">Cambiás un precio y se recalculan todas las recetas.</p>
+          <div class="ilist">${D().ingredients.slice().sort((a, b) => a.name.localeCompare(b.name)).map(i => `
+            <div class="irow"><button class="i-n" data-ingedit="${i.id}">${esc(i.name)}</button>
+              <label class="i-p">€<input data-ing="${i.id}" inputmode="decimal" value="${num(i.price) || ''}" placeholder="0"><span>/ ${esc(i.unit)}</span></label></div>`).join('')}</div>
+        </section>
+        <section class="box"><h3>Cálculo</h3>
+          <div class="row2">
+            <label class="f"><span>Gastos indirectos %</span><input data-setting="gs" inputmode="decimal" value="${Math.round(num(st.gs) * 100)}"></label>
+            <label class="f"><span>Ganancia buscada %</span><input data-setting="markup" inputmode="decimal" value="${Math.round(num(st.markup) * 100)}"></label>
+          </div>
+          <p class="hint left">Gastos indirectos: gas, luz, etc. sobre el costo de los insumos (en tus planillas, 15%). La ganancia buscada se usa para el precio sugerido de cada receta.</p>
+        </section>
+      </div>`;
+  }
+
+  function openRecipe(id, scale) {
+    const isNew = !id;
+    let p = isNew ? { id: 'r-' + uid(), name: '', unit: 'unidades', yield: 1, lead: 1, labor: 0, items: [], notes: '' } : JSON.parse(JSON.stringify(prep(id)));
+    p.items = p.items || [];
+    let mode = isNew ? 'edit' : 'view', k = scale ? Math.round(num(scale) * 100) / 100 : 1;
+    const used = () => D().products.filter(x => (x.parts || []).some(([pid]) => pid === p.id));
+    const ingOpts = sel => D().ingredients.slice().sort((a, b) => a.name.localeCompare(b.name)).map(x => `<option value="${x.id}"${x.id === sel ? ' selected' : ''}>${esc(x.name)} (${esc(x.unit)})</option>`).join('');
+    const sumHTML = () => {
+      const b = recipeBatch(p), y = num(p.yield) || 1, u = (p.items.length ? b.total / y : num(p.cost)), mk = markupOf(p);
+      return `<div class="rsum">
+        ${p.items.length ? `<div><span>Insumos</span><b>${money(b.sub * k)}</b></div>
+        <div><span>Gastos indirectos ${pct(GS())}</span><b>${money(b.gs * k)}</b></div>
+        ${b.labor ? `<div><span>Mano de obra</span><b>${money(b.labor * k)}</b></div>` : ''}
+        <div class="tt"><span>Costo ${k === 1 ? 'de la tanda' : `de ${qtyFmt(k)} tandas`}</span><b>${money(b.total * k)}</b></div>` : ''}
+        <div class="tt"><span>Costo por ${esc(sing(p.unit))}</span><b>${moneyU(u)}</b></div>
+        <div><span>Precio sugerido (+${pct(mk)})</span><b>${moneyU(u * (1 + mk))}</b></div>
+      </div>`;
+    };
+    const viewHTML = () => `
+      <div class="sh-h"><h2>${esc(p.name)}</h2><button class="x" data-close>✕</button></div>
+      <div class="sh-b" id="rv">
+        <p class="r-meta">Rinde <b>${qtyFmt(p.yield)} ${esc(p.unit)}</b> por tanda · ${num(p.lead) ? `lista <b>${num(p.lead)} ${num(p.lead) === 1 ? 'día' : 'días'} antes</b> de la entrega` : 'se hace <b>el mismo día</b>'}</p>
+        ${p.items.length ? `
+        <div class="scaler"><span>Tandas</span><div class="step"><button type="button" data-k="-0.5">−</button><input id="rk" inputmode="decimal" value="${qtyFmt(k)}"><button type="button" data-k="0.5">＋</button></div><span class="sc-y">= ${qtyFmt(num(p.yield) * k)} ${esc(p.unit)}</span></div>
+        <div class="ptable flat rtab"><div class="pt-h"><span>Insumo</span><span>Cantidad</span><span>Costo</span></div>
+          ${p.items.map(([iid, q]) => { const i = ing(iid) || { name: '¿?', unit: '', price: 0 }; return `<div class="pt-r"><span class="pt-n">${esc(i.name)}</span><span>${qtyFmt(Math.round(num(q) * k * 1000) / 1000)} ${esc(i.unit)}</span><span>${money(num(i.price) * num(q) * k)}</span></div>`; }).join('')}
+        </div>` : `<p class="note">Esta receta todavía no tiene insumos cargados${num(p.cost) ? ` (costo a mano: ${money(p.cost)} por ${esc(sing(p.unit))})` : ''}. Tocá Editar para cargarla.</p>`}
+        <div id="rsum">${sumHTML()}</div>
+        ${p.notes ? `<p class="r-notes">📝 ${esc(p.notes)}</p>` : ''}
+        ${used().length ? `<h4 class="r-h4">Se usa en</h4><div class="r-used">${used().map(x => { const q = x.parts.find(([pid]) => pid === p.id)[1]; return `<span>${esc(x.name)} <small>(${qtyFmt(q)} ${esc(p.unit)} · ${money(productCost(x))})</small></span>`; }).join('')}</div>` : ''}
+      </div>
+      <div class="sh-f"><button class="btn primary" id="r-edit">Editar receta</button></div>`;
+    const editHTML = () => `
+      <div class="sh-h"><h2>${isNew ? 'Nueva receta' : 'Editar receta'}</h2><button class="x" data-close>✕</button></div>
+      <form class="sh-b" id="rf">
+        <label class="f"><span>Nombre</span><input name="name" value="${esc(p.name)}" placeholder="Ej: Masa de medialunas" required></label>
+        <div class="row2"><label class="f"><span>Rinde por tanda</span><input name="yield" inputmode="decimal" value="${num(p.yield) || 1}"></label>
+          <label class="f"><span>Unidad</span><input name="unit" value="${esc(p.unit)}" placeholder="medialunas, g, tortas…"></label></div>
+        <label class="f"><span>Tenerla lista</span><select name="lead">${[0, 1, 2, 3, 4, 5, 7].map(n => `<option value="${n}"${num(p.lead) === n ? ' selected' : ''}>${n ? n + (n === 1 ? ' día antes' : ' días antes') : 'el mismo día'} de la entrega</option>`).join('')}</select></label>
+        <div class="f"><span>Insumos (por tanda)</span><div id="ritems"></div>
+          <button type="button" class="btn sm" id="r-add">＋ Insumo</button></div>
+        <div class="row2"><label class="f"><span>Mano de obra € <small>(por tanda, opcional)</small></span><input name="labor" inputmode="decimal" value="${num(p.labor) || ''}" placeholder="0"></label>
+          <label class="f"><span>Ganancia buscada % <small>(vacío = general)</small></span><input name="markup" inputmode="decimal" value="${p.markup != null && p.markup !== '' ? Math.round(num(p.markup) * 100) : ''}" placeholder="${Math.round(num(D().settings.markup) * 100)}"></label></div>
+        <label class="f" id="r-manual"${p.items.length ? ' hidden' : ''}><span>Costo a mano € por ${esc(sing(p.unit))} <small>(si no cargás insumos)</small></span><input name="cost" inputmode="decimal" value="${num(p.cost) || ''}" placeholder="0"></label>
+        <label class="f"><span>Notas</span><textarea name="notes" rows="2" placeholder="Tips, tiempos, temperatura…">${esc(p.notes || '')}</textarea></label>
+        <div id="rsum"></div>
+      </form>
+      <div class="sh-f">${isNew ? '' : '<button class="btn danger" id="r-del">Eliminar</button>'}<button class="btn" id="r-cancel">${isNew ? 'Cancelar' : 'Volver'}</button><button class="btn primary" id="r-save">Guardar</button></div>`;
+    const readForm = () => {
+      const f = $('#rf'); if (!f) return;
+      Object.assign(p, { name: f.name.value.trim(), unit: f.unit.value.trim() || 'unidades', yield: num(f.yield.value) || 1, lead: num(f.lead.value), labor: num(f.labor.value), cost: num(f.cost.value), notes: f.notes.value, markup: f.markup.value.trim() === '' ? null : num(f.markup.value) / 100 });
+    };
+    const drawItems = () => {
+      $('#ritems').innerHTML = p.items.map(([iid, q], i) => { const g = ing(iid) || {}; return `<div class="part" data-i="${i}"><select data-k="0">${ingOpts(iid)}</select><input data-k="1" inputmode="decimal" value="${q}"><span class="u">${esc(g.unit || '')}</span><span class="u c">${money(num(g.price) * num(q))}</span><button type="button" class="ln-x" data-rm>✕</button></div>`; }).join('') || '<p class="ln-empty">Sin insumos.</p>';
+      $('#r-manual').hidden = !!p.items.length; $('#rsum').innerHTML = sumHTML();
+    };
+    const show = () => {
+      openSheet(mode === 'view' ? viewHTML() : editHTML());
+      if (mode === 'view') {
+        $('#r-edit').onclick = () => { mode = 'edit'; k = 1; show(); };
+        const rv = $('#rv');
+        rv.onclick = e => { const b = e.target.closest('[data-k]'); if (!b) return; k = Math.max(0.5, Math.round((k + num(b.dataset.k)) * 100) / 100); show(); };
+        const rk = $('#rk'); if (rk) rk.onchange = () => { k = Math.max(0.01, num(rk.value) || 1); show(); };
+        return;
+      }
+      const f = $('#rf');
+      f.oninput = e => {
+        const row = e.target.closest('.part');
+        if (row && e.target.dataset.k === '1') { p.items[+row.dataset.i][1] = num(e.target.value); const g = ing(p.items[+row.dataset.i][0]) || {}; $('.u.c', row).textContent = money(num(g.price) * num(e.target.value)); }
+        if (!row) readForm();
+        $('#rsum').innerHTML = sumHTML();
+      };
+      f.onchange = e => { const row = e.target.closest('.part'); if (row && e.target.dataset.k === '0') { p.items[+row.dataset.i][0] = e.target.value; drawItems(); } };
+      $('#ritems').onclick = e => { const row = e.target.closest('.part'); if (row && e.target.closest('[data-rm]')) { p.items.splice(+row.dataset.i, 1); drawItems(); } };
+      $('#r-add').onclick = () => { p.items.push([D().ingredients[0].id, 1]); drawItems(); const s = $$('#ritems select'); s[s.length - 1].focus(); };
+      $('#r-cancel').onclick = () => { if (isNew) return closeSheet(); p = JSON.parse(JSON.stringify(prep(id))); p.items = p.items || []; mode = 'view'; show(); };
+      $('#r-save').onclick = () => {
+        readForm(); if (!p.name) { f.name.focus(); return; }
+        p.items = p.items.filter(([, q]) => num(q) > 0);
+        const i = D().preps.findIndex(x => x.id === p.id);
+        if (i >= 0) D().preps[i] = p; else D().preps.push(p);
+        D().catUpdated = now(); changed(); renderView(); toast('Receta guardada');
+        if (isNew) return closeSheet();
+        id = p.id; p = JSON.parse(JSON.stringify(p)); mode = 'view'; show();
+      };
+      if (!isNew) $('#r-del').onclick = () => {
+        const u = used(); if (!confirm(`¿Eliminar la receta "${p.name}"?${u.length ? ' Se quita de: ' + u.map(x => x.name).join(', ') + '.' : ''}`)) return;
+        D().preps = D().preps.filter(x => x.id !== p.id);
+        D().products.forEach(x => { x.parts = (x.parts || []).filter(([pid]) => pid !== p.id); });
+        D().catUpdated = now(); changed(); closeSheet(); renderView();
+      };
+      drawItems();
+    };
+    show();
+  }
+
+  function openIngredient(id) {
+    const i = id ? { ...ing(id) } : { id: 'i-' + uid(), name: '', unit: 'kg', price: 0 };
+    const usedIn = D().preps.filter(p => (p.items || []).some(([x]) => x === i.id)).map(p => p.name)
+      .concat(D().products.filter(p => (p.parts || []).some(([x]) => x === i.id)).map(p => p.name));
+    openSheet(`<div class="sh-h"><h2>${id ? 'Insumo' : 'Nuevo insumo'}</h2><button class="x" data-close>✕</button></div>
+      <form class="sh-b" id="if">
+        <label class="f"><span>Nombre</span><input name="name" value="${esc(i.name)}" required></label>
+        <div class="row2"><label class="f"><span>Se compra por</span><input name="unit" value="${esc(i.unit)}" placeholder="kg, l, u, paq…"></label>
+          <label class="f"><span>Precio €</span><input name="price" inputmode="decimal" value="${num(i.price) || ''}"></label></div>
+        <p class="hint left">Las recetas usan esta misma unidad: si es "kg", 250 g se cargan como 0,25.</p>
+        ${usedIn.length ? `<p class="hint left">Se usa en: ${usedIn.map(esc).join(', ')}.</p>` : ''}
+      </form>
+      <div class="sh-f">${id ? '<button class="btn danger" id="i-del">Eliminar</button>' : ''}<button class="btn primary" id="i-save">Guardar</button></div>`);
+    const f = $('#if');
+    $('#i-save').onclick = () => {
+      if (!f.name.value.trim()) { f.name.focus(); return; }
+      Object.assign(i, { name: f.name.value.trim(), unit: f.unit.value.trim() || 'u', price: num(f.price.value) });
+      const k = D().ingredients.findIndex(x => x.id === i.id);
+      if (k >= 0) D().ingredients[k] = i; else D().ingredients.push(i);
+      D().catUpdated = now(); changed(); closeSheet(); renderView(); toast('Insumo guardado');
+    };
+    if (id) $('#i-del').onclick = () => {
+      if (usedIn.length && !confirm(`"${i.name}" se usa en ${usedIn.join(', ')}. ¿Eliminarlo igual?`)) return;
+      D().ingredients = D().ingredients.filter(x => x.id !== i.id);
+      D().preps.forEach(p => { p.items = (p.items || []).filter(([x]) => x !== i.id); });
+      D().products.forEach(p => { p.parts = (p.parts || []).filter(([x]) => x !== i.id); });
       D().catUpdated = now(); changed(); closeSheet(); renderView();
     };
   }
@@ -967,8 +1266,12 @@
     const gt = t.closest('[data-goto]'); if (gt) { e.preventDefault(); return setView(gt.dataset.goto); }
     const pr = t.closest('[data-prod]'); if (pr) return openProduct(pr.dataset.prod);
     if (t.closest('[data-newprod]')) return openProduct(null);
-    const px = t.closest('[data-prep]'); if (px) return openPrep(px.dataset.prep);
-    if (t.closest('[data-newprep]')) return openPrep(null);
+    const rc = t.closest('[data-recipe]'); if (rc) { e.preventDefault(); return openRecipe(rc.dataset.recipe, rc.dataset.scale); }
+    if (t.closest('[data-newrecipe]')) return openRecipe(null);
+    const ie = t.closest('[data-ingedit]'); if (ie) return openIngredient(ie.dataset.ingedit);
+    if (t.closest('[data-newing]')) return openIngredient(null);
+    const sh = t.closest('[data-share]'); if (sh) return shareBrief(sh.dataset.share);
+    const gd = t.closest('[data-goto-day]'); if (gd) { APP.week = mondayOf(gd.dataset.gotoDay); return setView('week'); }
     const act = t.closest('[data-act]');
     if (act) {
       const a = act.dataset.act;
@@ -982,19 +1285,29 @@
   });
   view.addEventListener('change', e => {
     if (e.target.id === 'imp' && e.target.files[0]) importData(e.target.files[0]);
-    if (e.target.dataset.done) { setDone(e.target.dataset.done, e.target.checked); e.target.closest('.pl-row').classList.toggle('done', e.target.checked); }
+    if (e.target.dataset.done) { setDone(e.target.dataset.done, e.target.checked); e.target.closest('.pl-row').classList.toggle('done', e.target.checked); if (APP.view === 'hoy') renderView(); }
+    if (e.target.dataset.ing) { const i = ing(e.target.dataset.ing); if (i) { i.price = num(e.target.value); D().catUpdated = now(); changed(); renderView(); toast(`${i.name}: ${money(i.price)} / ${i.unit}`); } }
+    if (e.target.dataset.setting) { D().settings[e.target.dataset.setting] = num(e.target.value) / 100; D().catUpdated = now(); changed(); renderView(); toast('Cálculo actualizado'); }
   });
+  async function shareBrief(day) {
+    const text = briefText(day);
+    try {
+      if (navigator.share) await navigator.share({ text });
+      else { await navigator.clipboard.writeText(text); toast('Resumen copiado: pegalo donde quieras'); }
+    } catch (e) { if (e.name !== 'AbortError') { try { await navigator.clipboard.writeText(text); toast('Resumen copiado'); } catch (er) { } } }
+  }
   sheet.addEventListener('change', e => {
     if (e.target.dataset.done) { setDone(e.target.dataset.done, e.target.checked); e.target.closest('.pl-row').classList.toggle('done', e.target.checked); renderView(); }
   });
   sheet.addEventListener('click', e => {
     const dv = e.target.closest('[data-deliver]'); if (dv) { toggleDeliver(dv.dataset.deliver); const day = D().orders.find(o => o.id === dv.dataset.deliver).date; openDayPlan(day); }
+    const rc = e.target.closest('.plan-sheet [data-recipe]'); if (rc) { e.preventDefault(); openRecipe(rc.dataset.recipe, rc.dataset.scale); }
   });
   function toggleDeliver(id) {
     const o = D().orders.find(x => x.id === id); if (!o) return;
     o.status = o.status === 'entregado' ? 'pedido' : 'entregado'; o.updated = now(); changed(); renderView();
   }
-  $$('#tabs button').forEach(b => b.onclick = () => setView(b.dataset.view));
+  $$('#tabs button, #gear').forEach(b => b.onclick = () => setView(b.dataset.view));
   $('#prev').onclick = () => changeWeek(-1);
   $('#next').onclick = () => changeWeek(1);
   $('#today').onclick = () => { APP.week = mondayOf(todayS()); renderView(); };

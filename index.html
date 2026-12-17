@@ -33,12 +33,14 @@
     <header class="top">
       <div class="top-brand">amélie <span>pedidos</span></div>
       <nav class="tabs" id="tabs">
-        <button data-view="week" class="on"><span class="ti">📅</span><span>Semana</span></button>
+        <button data-view="hoy" class="on"><span class="ti">☀︎</span><span>Hoy</span></button>
+        <button data-view="week"><span class="ti">📅</span><span>Semana</span></button>
         <button data-view="prod"><span class="ti">🥐</span><span>Producción</span></button>
+        <button data-view="rec"><span class="ti">📖</span><span>Recetas</span></button>
         <button data-view="num"><span class="ti">€</span><span>Números</span></button>
-        <button data-view="set"><span class="ti">⚙︎</span><span>Ajustes</span></button>
       </nav>
       <button class="sync" id="sync" title="Sincronización"><i></i><span>…</span></button>
+      <button class="gear" data-view="set" id="gear" aria-label="Ajustes" title="Ajustes">⚙︎</button>
     </header>
 
     <div class="weekbar" id="weekbar">
