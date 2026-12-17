@@ -511,6 +511,137 @@
   const streetMatches = (addr, label) => { const a = normS(String(addr).split(',')[0]), l = normS(String(label).split(',')[0]); return !a || !l || l.includes(a) || a.includes(l); };
   const distTag = o => (!o.pickup && o.dist && !o.dist.err && o.dist.q === o.address) ? ` · <b class=km>${qtyFmt(o.dist.km)} km</b>` : '';
 
+  /* ----- leer un pedido desde un mensaje pegado (reglas fijas, sin programas externos) ----- */
+  const NUMW = { un: 1, uno: 1, una: 1, dos: 2, tres: 3, cuatro: 4, cinco: 5, seis: 6, siete: 7, ocho: 8, nueve: 9, diez: 10, once: 11, doce: 12, quince: 15, veinte: 20, treinta: 30,
+    due: 2, tre: 3, quattro: 4, cinque: 5, sei: 6, sette: 7, otto: 8, nove: 9, dieci: 10, dodici: 12 };
+  const WD = { domingo: 0, lunes: 1, martes: 2, miercoles: 3, jueves: 4, viernes: 5, sabado: 6, domenica: 0, lunedi: 1, martedi: 2, mercoledi: 3, giovedi: 4, venerdi: 5, sabato: 6 };
+  const MONTHS = { enero: 1, febrero: 2, marzo: 3, abril: 4, mayo: 5, junio: 6, julio: 7, agosto: 8, septiembre: 9, setiembre: 9, octubre: 10, noviembre: 11, diciembre: 12,
+    ene: 1, feb: 2, mar: 3, abr: 4, may: 5, jun: 6, jul: 7, ago: 8, sep: 9, sept: 9, oct: 10, nov: 11, dic: 12,
+    gennaio: 1, febbraio: 2, aprile: 4, maggio: 5, giugno: 6, luglio: 7, settembre: 9, ottobre: 10, novembre: 11, dicembre: 12 };
+  const plain = s => String(s).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '');
+  const ADDR_RE = /\b(via|viale|v\.le|piazza|p\.?za|piazzale|vicolo|strada|largo|corso|calle|avenida|av\.)\s+\S/i;
+
+  function parseDate(t) {
+    const p = plain(t), today = todayS();
+    if (/pasado manana|dopodomani/.test(p)) return addDays(today, 2);
+    if (/\b(manana|domani)\b/.test(p)) return addDays(today, 1);
+    if (/\b(hoy|oggi)\b/.test(p)) return today;
+    let m = p.match(/\b(\d{1,2})[\/.-](\d{1,2})(?:[\/.-](\d{2,4}))?\b/);
+    const mk = (d, mo, y) => {
+      const now = parseD(today); let yy = y ? (y < 100 ? 2000 + y : y) : now.getFullYear();
+      let s = `${yy}-${pad(mo)}-${pad(d)}`; if (!y && s < addDays(today, -7)) s = `${yy + 1}-${pad(mo)}-${pad(d)}`;
+      return mo >= 1 && mo <= 12 && d >= 1 && d <= 31 ? s : null;
+    };
+    if (m) { const r = mk(+m[1], +m[2], m[3] ? +m[3] : 0); if (r) return r; }
+    m = p.match(/\b(\d{1,2})\s*(?:de\s+|di\s+)?(enero|febrero|marzo|abril|mayo|junio|julio|agosto|septiembre|setiembre|octubre|noviembre|diciembre|gennaio|febbraio|aprile|maggio|giugno|luglio|settembre|ottobre|novembre|dicembre|ene|feb|mar|abr|may|jun|jul|ago|sept?|oct|nov|dic)\b/);
+    if (m) { const r = mk(+m[1], MONTHS[m[2]]); if (r) return r; }
+    m = p.match(/\b(domingo|lunes|martes|miercoles|jueves|viernes|sabado|domenica|lunedi|martedi|mercoledi|giovedi|venerdi|sabato)\b/);
+    if (m) { const want = WD[m[1]], d = parseD(today); let add = (want - d.getDay() + 7) % 7; if (/\b(proximo|que viene|prossimo)\b/.test(p) && add === 0) add = 7; return addDays(today, add); }
+    m = p.match(/\b(?:el|il|para el|per il)\s+(\d{1,2})\b(?![:.h]\d)/);
+    if (m) { const d = parseD(today); let s = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(+m[1])}`; if (s < today) { const n = new Date(d.getFullYear(), d.getMonth() + 1, +m[1]); s = ymd(n); } return s; }
+    return null;
+  }
+  function parseTime(t) {
+    const p = plain(t);
+    let m = p.match(/\b(\d{1,2})[:.](\d{2})\s*(hs|h|am|pm)?\b/);
+    if (m && +m[1] < 24) { let h = +m[1]; if (m[3] === 'pm' && h < 12) h += 12; return `${pad(h)}:${m[2]}`; }
+    m = p.match(/\b(?:a las|alle|las|ore|tipo|a eso de|verso le)?\s*(\d{1,2})\s*(hs|h|horas|am|pm)\b/) || p.match(/\b(?:a las|alle ore|alle)\s+(\d{1,2})\b/);
+    if (m && +m[1] < 24) { let h = +m[1]; if (m[2] === 'pm' && h < 12) h += 12; if (/tarde|pomeriggio/.test(p) && h < 12) h += 12; return `${pad(h)}:00`; }
+    return null;
+  }
+  const qtyBefore = (s, idx) => {
+    const pre = plain(s.slice(Math.max(0, idx - 28), idx));
+    if (/media docena\s*(de\s*)?$/.test(pre)) return { n: 6, units: true };
+    let m = pre.match(/(\d+(?:[.,]\d+)?|un|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|once|doce|quince|veinte|treinta|due|tre|quattro|cinque|sei|sette|otto|nove|dieci|dodici)\s*(docenas?|cajas?|cajitas?|scatol[ae]|unidades|u\.?|x)?\s*(?:de|di|del|della)?\s*(?:alfajor(?:es)?\s*(?:de|di)?)?\s*$/);
+    if (!m) return null;
+    const n = /\d/.test(m[1]) ? num(m[1]) : NUMW[m[1]];
+    return { n, doz: /docena/.test(m[2] || ''), box: /caja|cajita|scatol/.test(m[2] || '') };
+  };
+  /* reglas de productos: [patrón, (cantidad, contexto) => [id, cantidad]] */
+  function productRules() {
+    const exists = id => !!prod(id);
+    const pack = (boxId, unitId, size) => (q, c) => {
+      if (c.box || !exists(unitId)) return [boxId, q.n];
+      if (c.doz && size === 12) return [boxId, q.n];
+      if (q.given && q.n >= size && q.n % size === 0) return [boxId, q.n / size];
+      return q.given ? [unitId, q.n] : [boxId, q.n];
+    };
+    return [
+      [/medialunas?\s+(?:con|rellenas? de)\s+dulce de leche|medialunas? de dulce de leche/, q => ['medialuna-ddl', q.n]],
+      [/facturas?|crema pastelera|cornetti alla crema/, q => ['factura-crema', q.n]],
+      [/medialunas?|cornetti|croissants?/, (q, c) => { const U = exists('medialuna-unidad') ? 'medialuna-unidad' : null; if (c.doz) return ['medialunas', q.n]; if (q.units) return U ? [U, q.n] : ['medialunas', q.n / 12]; if (!q.given) return ['medialunas', 1]; if (q.n % 12 === 0 && !c.unitsWord) return ['medialunas', q.n / 12]; return U ? [U, q.n] : ['medialunas', q.n / 12]; }],
+      [/caja (?:de )?navidad|navidad|navidena|natale|natalizi/, q => ['caja-navidad', q.n]],
+      [/brownie blanco|brownie bianco/, (q, c) => [c.box || !q.given || q.n % 5 === 0 ? 'alfajor-brownie-blanco' : 'alfajor-brownie-u', c.box || !q.given ? q.n : (q.n % 5 === 0 ? q.n / 5 : q.n)]],
+      [/brownie/, (q, c) => pack('alfajor-brownie', 'alfajor-brownie-u', 5)(q, c)],
+      [/maicena|maizena/, (q, c) => pack('alfajor-maicena', 'alfajor-maicena-u', 12)(q, c)],
+      [/mardel|mar del plata/, (q, c) => pack('alfajor-mardel', 'alfajor-mardel-u', 10)(q, c)],
+      [/lemon\s*pie.*petit|petit.*lemon/, q => ['lemonpie-petit', q.n]],
+      [/lemon\s*pie.*bites?|lemon bites?/, q => ['lemonpie-bite', q.n]],
+      [/lemon\s*pie|torta de limon|tarta de limon|crostata al limone/, q => ['lemonpie-signature', q.n]],
+      [/marquis(?:e|ita|ite)\s*xl|marquisite/, q => ['marquise-xl', q.n]],
+      [/marquise\s*bites?/, q => ['marquise-bite', q.n]],
+      [/marquise|marquisse/, q => ['marquise-signature', q.n]],
+      [/carrot|torta de zanahoria|torta di carote/, q => ['carrot-cake', q.n]],
+      [/torta de nuez|nuez|noci/, q => ['torta-nuez', q.n]],
+      [/helado|gelato/, q => ['helado-ddl', q.n]]
+    ];
+  }
+  function findProducts(line) {
+    const out = [], p = plain(line);
+    const pieces = p.split(/,|;|\+|\s+y\s+|\s+e\s+|\s+mas\s+|\s+piu\s+/);
+    for (const piece of pieces) {
+      let hit = false;
+      for (const [re, fn] of productRules()) {
+        const m = piece.match(re); if (!m) continue;
+        const qb = qtyBefore(piece, m.index);
+        const after = piece.slice(m.index + m[0].length).match(/^\s*(?:x|por)\s*(\d+)/);
+        const q = qb ? { n: qb.n, given: true, units: qb.units } : after ? { n: +after[1], given: true } : { n: 1, given: false };
+        const c = { doz: !!(qb && qb.doz) || /docena/.test(piece), box: !!(qb && qb.box) || /\b(caja|cajas|cajita|scatola)\b/.test(piece), unitsWord: /unidad|sueltas?|sciolt/.test(piece) };
+        const [id, n] = fn(q, c);
+        if (prod(id) && n > 0) { out.push({ pid: id, qty: Math.round(n * 100) / 100 }); hit = true; }
+        break;
+      }
+      if (!hit) {
+        // productos que agregaste vos: por nombre
+        const prd = D().products.find(x => { const w = plain(x.name).replace(/\(.*?\)/g, '').split(/\s+/).filter(t => t.length > 3 && !['alfajor', 'torta', 'caja'].includes(t)); return w.length && w.every(t => piece.includes(t)); });
+        if (prd) { const m = piece.indexOf(plain(prd.name).split(' ')[0]); const qb = qtyBefore(piece, Math.max(0, m)); out.push({ pid: prd.id, qty: qb ? qb.n : 1 }); }
+      }
+    }
+    return out;
+  }
+  function parseMessage(text) {
+    const r = { client: '', phone: '', address: '', pickup: null, date: null, time: null, items: [], notes: [] };
+    const lines = String(text).replace(/\r/g, '').split('\n').map(l => l.replace(/^[\s\-•*·>]+/, '').trim()).filter(Boolean);
+    const label = (l, re) => { const m = l.match(re); return m ? l.slice(m[0].length).trim() : null; };
+    const used = new Set();
+    lines.forEach((l, i) => {
+      const pl = plain(l);
+      let v;
+      if ((v = label(l, /^(nombre|cliente|name|nome|a nombre de)\s*[:\-–]\s*/i)) != null) { r.client = v; used.add(i); return; }
+      if ((v = label(l, /^(tel[eé]fono|tel|cel(?:ular)?|whatsapp|wa|telefono|cellulare)\s*[:\-–.]?\s*/i)) != null && /\d{6}/.test(v.replace(/\D/g, ''))) { r.phone = v; used.add(i); return; }
+      if ((v = label(l, /^(direcci[oó]n|domicilio|dir|indirizzo|entrega en|consegna a|envio a|env[ií]o)\s*[:\-–]\s*/i)) != null) { r.address = v; used.add(i); }
+      if ((v = label(l, /^(notas?|aclaraci[oó]n(?:es)?|obs(?:ervaciones)?|alergias?|dedicatoria)\s*[:\-–]\s*/i)) != null) { r.notes.push(l); used.add(i); return; }
+      if (!r.date) { const d = parseDate(l); if (d) { r.date = d; if (/^(fecha|entrega|dia|día|data|para el|per il)\b/i.test(pl) || l.length < 40) used.add(i); } }
+      if (!r.time) { const t = parseTime(l); if (t) { r.time = t; if (l.length < 30) used.add(i); } }
+      if (/\b(retira|retiro|paso a buscar|lo busco|ritiro|passo a prendere|vengo a buscar)\b/.test(pl)) { r.pickup = true; used.add(i); }
+      if (!r.phone) { const m = l.match(/(\+?\d[\d\s.\-]{7,}\d)/); if (m && m[1].replace(/\D/g, '').length >= 9) { r.phone = m[1].trim(); if (l.replace(m[1], '').trim().length < 12) used.add(i); } }
+      if (!r.address && ADDR_RE.test(l)) { r.address = l.replace(/^(en|a|in|entrega en|consegna in)\s+/i, '').replace(/\s*(por favor|grazie|gracias)\.?$/i, '').trim(); used.add(i); }
+      const its = findProducts(l);
+      if (its.length) { its.forEach(x => { const e = r.items.find(y => y.pid === x.pid); if (e) e.qty += x.qty; else r.items.push(x); }); used.add(i); }
+    });
+    // el nombre: primera línea corta sin números ni productos, o "soy …"
+    if (!r.client) {
+      const m = String(text).match(/\b(?:soy|me llamo|sono|mi chiamo|de parte de|a nombre de)\s+([A-ZÁÉÍÓÚÑ][\wáéíóúñ']+(?:\s+[A-ZÁÉÍÓÚÑ][\wáéíóúñ']+)?)/i);
+      if (m) { const w = m[1].split(/\s+/); if (w[1] && w[1][0] !== w[1][0].toUpperCase()) w.length = 1; r.client = w.map(x => x[0].toUpperCase() + x.slice(1)).join(' '); const k = lines.findIndex(l => l.includes(m[1])); if (k >= 0 && lines[k].replace(m[0], '').replace(/^(hola|ciao|buen[oa]s?\s*\w*)[!,.\s]*/i, '').trim().length < 3) r.notes = r.notes.filter(n => n !== lines[k]), used.add(k); }
+      else {
+        const i = lines.findIndex((l, k) => !used.has(k) && !/\d/.test(l) && l.split(/\s+/).length <= 4 && !/^(hola|buen[oa]s?|ciao|salve|gracias|grazie|pedido|ordine)\b/i.test(plain(l)));
+        if (i >= 0) { r.client = lines[i].replace(/[.,!]+$/, ''); used.add(i); }
+      }
+    }
+    lines.forEach((l, i) => { if (!used.has(i) && !/^(hola|buen[oa]s?|ciao|salve|gracias|grazie|saludos|un saludo|besos?)\b[!.,\s]*$/i.test(plain(l))) r.notes.push(l); });
+    return r;
+  }
+
   /* ----- semana ----- */
   function cardHTML(o) {
     const t = totals(o);
@@ -721,6 +852,10 @@
     openSheet(`
       <div class="sh-h"><h2>${o ? 'Pedido' : 'Nuevo pedido'}</h2><button class="x" data-close aria-label="Cerrar">✕</button></div>
       <form class="sh-b" id="of" autocomplete="off">
+        <div class="paste" id="paste"><button type="button" class="btn paste-btn" id="paste-open">📋 Pegar mensaje del cliente</button>
+          <div id="paste-box" hidden><textarea id="paste-text" rows="5" placeholder="Pegá acá el mensaje (WhatsApp, Instagram…). Ej:&#10;Hola! Soy Lucía&#10;Para el sábado a las 10&#10;2 docenas de medialunas y un lemon pie&#10;Via Roma 3&#10;+39 333 1234567"></textarea>
+          <div class="paste-act"><button type="button" class="btn primary" id="paste-go">Completar pedido</button><button type="button" class="btn" id="paste-cancel">Cancelar</button></div></div>
+          <p class="paste-res" id="paste-res" hidden></p></div>
         <label class="f"><span>Cliente</span><input name="client" list="clients" value="${esc(draft.client)}" placeholder="Nombre" required></label>
         <datalist id="clients">${clients.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
         <div class="row2">
@@ -787,6 +922,24 @@
       draft.dist = { ...r, q }; showDist(); if (D().orders.includes(draft)) { draft.updated = now(); changed(); renderView(); }
     };
     f.address.addEventListener('change', runDist);
+    const pbox = $('#paste-box'), pres = $('#paste-res');
+    $('#paste-open').onclick = async () => { pbox.hidden = false; $('#paste-open').hidden = true; const ta = $('#paste-text'); try { const c = navigator.clipboard && navigator.clipboard.readText ? await navigator.clipboard.readText() : ''; if (c && c.length > 8 && !ta.value) ta.value = c; } catch (e) { } ta.focus(); };
+    $('#paste-cancel').onclick = () => { pbox.hidden = true; $('#paste-open').hidden = false; };
+    $('#paste-go').onclick = () => {
+      const r = parseMessage($('#paste-text').value); const got = [], miss = [];
+      if (r.client) { f.client.value = r.client; got.push('nombre'); } else if (!f.client.value) miss.push('nombre');
+      if (r.phone) { f.phone.value = r.phone; got.push('teléfono'); }
+      if (r.date) { f.date.value = r.date; got.push('fecha (' + dayShort(r.date) + ')'); } else miss.push('fecha');
+      if (r.time) { f.time.value = r.time; got.push('hora'); }
+      if (r.pickup) { draft.pickup = true; $('#pick button').forEach(b => b.classList.toggle('on', b.dataset.pk === '1')); $('#addr-f span').textContent = 'Dónde retira (opcional)'; got.push('retira'); }
+      if (r.address) { f.address.value = r.address; got.push('dirección'); } else if (!r.pickup && !f.address.value) miss.push('dirección');
+      r.items.forEach(x => { const p = prod(x.pid); const e = draft.items.find(l => l.pid === p.id); if (e) e.qty = num(e.qty) + x.qty; else draft.items.push({ pid: p.id, name: p.name, qty: x.qty, price: p.price }); });
+      if (r.items.length) got.push(r.items.length + (r.items.length === 1 ? ' producto' : ' productos')); else miss.push('productos');
+      if (r.notes.length) { f.notes.value = (f.notes.value ? f.notes.value + '\n' : '') + r.notes.join('\n'); got.push('notas'); }
+      sync2(); renderLines(); runDist();
+      pbox.hidden = true; $('#paste-open').hidden = false; $('#paste-open').textContent = '📋 Pegar otro mensaje';
+      pres.hidden = false; pres.innerHTML = '✓ Entendí: ' + esc(got.join(', ') || 'nada') + (miss.length ? '<br><b>Falta o no entendí: ' + esc(miss.join(', ')) + '</b>. Completalo a mano.' : '') + '<br><small>Revisá todo antes de guardar.</small>';
+    };
     f.address.addEventListener('blur', runDist);
     f.addEventListener('submit', e => { e.preventDefault(); saveOrder(); });
     f.addEventListener('click', e => {
@@ -1335,6 +1488,6 @@
   window.addEventListener('beforeunload', e => { if (APP.dirty && cfg.token) { sync(); e.preventDefault(); e.returnValue = ''; } });
 
   if (!window.crypto || !crypto.subtle) { showGate('<p class="g-err">Este navegador no permite cifrar. Abrí la página con https.</p>'); return; }
-  if (isLocalHost) window.__app = { APP, changed, renderView, sync, pull, merge };
+  if (isLocalHost) window.__app = { APP, changed, renderView, sync, pull, merge, parseMessage };
   boot();
 })();

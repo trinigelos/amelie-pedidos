@@ -355,3 +355,9 @@ body.is-dragging .edge{display:flex}
 .km{color:var(--verde);font-weight:600}
 .sh-b{display:flex;flex-direction:column}
 .sh-b>*{flex-shrink:0}
+.paste{display:grid;gap:8px}
+.paste-btn{width:100%;border-style:dashed;border-color:var(--rosa-v);color:var(--borgona);background:#FFF8F4}
+.paste-act{display:flex;gap:8px;margin-top:8px}
+.paste-act .primary{flex:1}
+.paste-res{margin:0;background:var(--verde-c);color:var(--verde);border-radius:10px;padding:9px 12px;font-size:14px}
+.paste-res b{color:var(--ambar)}
