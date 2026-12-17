@@ -213,7 +213,7 @@
   const defaults = () => JSON.parse(JSON.stringify(window.AMELIE_DEFAULTS));
   function freshData() {
     const d = defaults();
-    return { v: 4, settings: d.settings, ingredients: d.ingredients, products: d.products, preps: d.preps, orders: [], done: {}, catUpdated: now() };
+    return { v: 5, settings: d.settings, ingredients: d.ingredients, products: d.products, preps: d.preps, orders: [], done: {}, catUpdated: now() };
   }
   const D = () => APP.data;
   const normName = x => String(x || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim();
@@ -250,9 +250,11 @@
   function totals(o) {
     const sub = o.items.reduce((s, l) => s + num(l.price) * num(l.qty), 0);
     const total = Math.max(0, sub + num(o.ship) - num(o.disc));
-    const cost = o.items.reduce((s, l) => s + lineCost(l), 0);
+    const ml = o.items.reduce((s, l) => { const p = l.pid && prod(l.pid); return s + (p ? num(p.mlBox) * num(l.qty) : 0); }, 0);
+    const boxes = Math.ceil(ml / 12 - 1e-9), bi = ing('i-caja-ml');
+    const cost = o.items.reduce((s, l) => s + lineCost(l), 0) + boxes * (bi ? num(bi.price) : 0);
     const paid = o.paid ? total : Math.min(total, num(o.deposit));
-    return { sub, total, cost, profit: total - cost, paid, due: total - paid };
+    return { sub, total, cost, profit: total - cost, paid, due: total - paid, boxes };
   }
   const flvSum = l => Object.values(l.flavors || {}).reduce((a, b) => a + num(b), 0);
   const flvNeed = (l, p) => num(l.qty) * num(p.box || 0);
@@ -264,7 +266,7 @@
 
   /* plan de producción para un día */
   function planFor(day) {
-    const preps = new Map(), make = new Map(), scraps = [];
+    const preps = new Map(), make = new Map(), scraps = [], direct = new Map(), directBy = new Map(), lineSeen = new Set();
     for (const o of live()) {
       if (o.status === 'cancelado' || o.status === 'entregado' && o.date < day) continue;
       for (const l of o.items) {
@@ -279,12 +281,16 @@
         for (const [pid, q] of p.parts || []) {
           const pr = prep(pid); if (!pr) continue;
           if (addDays(o.date, -num(pr.lead)) === day) {
-            const add = (key, name, n) => { if (n <= 0) return; const m = preps.get(key) || { name, unit: pr.unit, qty: 0, dates: new Set(), yield: num(pr.yield) || 1 }; m.qty += n; m.dates.add(o.date); preps.set(key, m); };
+            const add = (key, name, n) => { if (n <= 0) return; const m = preps.get(key) || { name, unit: pr.unit, qty: 0, dates: new Set(), yield: num(pr.yield) || 1, by: new Map(), ings: new Map(), pid }; m.qty += n; m.dates.add(o.date); m.by.set(p.name, (m.by.get(p.name) || 0) + n);
+              (p.parts || []).forEach(([iid, iq]) => { if (!prep(iid) && ing(iid)) m.ings.set(iid, (m.ings.get(iid) || 0) + num(iq) * num(l.qty)); });
+              if (!lineSeen.has(l)) { lineSeen.add(l); (p.parts || []).forEach(([iid, iq]) => { if (!prep(iid) && ing(iid)) { const v = num(iq) * num(l.qty); direct.set(iid, (direct.get(iid) || 0) + v); const k = iid + '|' + p.name; directBy.set(k, (directBy.get(k) || 0) + v); } }); }
+              preps.set(key, m); };
+            add(pid, pr.name, num(q) * num(l.qty));
             if (p.flavors && p.flavorPrep === pid) {
-              let rest = num(q) * num(l.qty);
-              p.flavors.forEach(([fid, fname]) => { const n = Math.min(rest, num((l.flavors || {})[fid])); if (n > 0) { add(pid + ':' + fid, `${pr.name} · ${fname}`, n); rest -= n; } });
-              add(pid + ':sin', `${pr.name} · sin elegir gusto`, rest);
-            } else add(pid, pr.name, num(q) * num(l.qty));
+              const m = preps.get(pid); m.flv = m.flv || new Map(); let rest = num(q) * num(l.qty);
+              p.flavors.forEach(([fid, fname]) => { const n = Math.min(rest, num((l.flavors || {})[fid])); if (n > 0) { m.flv.set(fname, (m.flv.get(fname) || 0) + n); rest -= n; } });
+              if (rest > 0) m.flv.set('sin elegir', (m.flv.get('sin elegir') || 0) + rest);
+            }
           }
         }
         // facturas que salen de recortes de otra masa
@@ -303,8 +309,17 @@
       const need = Math.ceil(s.qty / s.per);
       if (need > batches) warn.push(`${qtyFmt(s.qty)} ${s.name}: salen de los recortes de ${pr.name.toLowerCase()} (${s.per} por tanda), así que necesitás ${need} tandas. Con las medialunas pedidas hacés ${batches} ${batches === 1 ? 'tanda' : 'tandas'}: te faltan ${need - batches}.`);
     });
-    return { preps, make, warn, deliveries: ordersOn(day).filter(o => o.status !== 'cancelado') };
+    // facturas dentro del bloque de su masa
+    Object.values(byPrep).forEach(sc => { const m = preps.get(sc.prep); if (m) (m.scraps = m.scraps || []).push(sc); });
+    // insumos destacados (los que se agregan a mano: dulce de leche, chocolate…), sumando también lo que va dentro de las recetas
+    const hl = new Set(); D().products.forEach(p => (p.parts || []).forEach(([iid]) => { if (!prep(iid) && ing(iid)) hl.add(iid); }));
+    const totalIng = new Map(direct);
+    const inRec = new Map(directBy);
+    preps.forEach(m => { const pr = prep(m.pid); if (!pr || !(pr.items || []).length) return; (pr.items || []).forEach(([iid, q]) => { if (!hl.has(iid)) return; const v = num(q) * m.qty / (num(pr.yield) || 1); totalIng.set(iid, (totalIng.get(iid) || 0) + v); const k = iid + '|' + pr.name; inRec.set(k, (inRec.get(k) || 0) + v); }); });
+    return { preps, make, warn, totalIng, inRec, deliveries: ordersOn(day).filter(o => o.status !== 'cancelado') };
   }
+  const ingQty = (iid, q) => { const i = ing(iid), u = i ? i.unit : ''; if ((u === 'kg' || u === 'l') && q < 1) return `${Math.round(q * 1000)} ${u === 'kg' ? 'g' : 'ml'}`; return `${qtyFmt(Math.round(q * 100) / 100)} ${u === 'u' ? (q === 1 ? 'unidad' : 'unidades') : u}`; };
+  const ingName = iid => { const i = ing(iid); return i ? i.name : iid; };
   /* insumos necesarios entre dos fechas (según el día en que se prepara cada receta) */
   function shoppingFor(from, to) {
     const need = new Map();
@@ -323,7 +338,7 @@
     });
     return Array.from(need.entries()).map(([id, q]) => ({ ing: ing(id), q })).filter(x => x.ing).sort((a, b) => a.ing.name.localeCompare(b.ing.name));
   }
-  const batchText = m => { const y = m.yield || 1; if (y <= 1) return ''; const b = Math.round(m.qty / y * 100) / 100; if (b % 1 === 0) return `${b} ${b === 1 ? 'tanda' : 'tandas'}`; return `${qtyFmt(b)} tandas (hacés ${Math.ceil(b)})`; };
+  const batchText = m => { const y = m.yield || 1; if (y <= 1) return ''; const n = Math.ceil(Math.round(m.qty / y * 100) / 100); const pr = prep(m.pid); return `${n} ${n === 1 ? 'tanda' : 'tandas'} (salen ${qtyFmt(n * y)}${pr && pr.unit ? ' ' + pr.unit : ''})`; };
   const isDone = k => !!(D().done[k] && D().done[k].v);
   const setDone = (k, v) => { D().done[k] = { v, t: now() }; changed(); };
 
@@ -490,6 +505,13 @@
       });
       const tb = d.preps.find(x => x.id === 'tapas-brownie'); if (tb && /se suma en cada producto/.test(tb.notes || '')) tb.notes = def.preps.find(x => x.id === 'tapas-brownie').notes;
       d.v = 4; d.catUpdated = now(); APP.migrated = true;
+    }
+    if (d.v < 5) { // versión 5: caja de medialunas por pedido y almíbar como pregunta
+      const def = defaults();
+      if (!d.ingredients.some(i => i.id === 'i-caja-ml')) d.ingredients.push(def.ingredients.find(i => i.id === 'i-caja-ml'));
+      def.products.forEach(dp => { if (dp.mlBox) { const p = d.products.find(x => x.id === dp.id); if (p && p.mlBox == null) p.mlBox = dp.mlBox; } });
+      const al = d.preps.find(x => x.id === 'almibar'); if (al) al.ask = true;
+      d.v = 5; d.catUpdated = now(); APP.migrated = true;
     }
     const defBox = defaults().products.find(p => p.id === 'caja-navidad'), box = d.products.find(p => p.id === 'caja-navidad');
     if (defBox && box && !box.flavors) { Object.assign(box, { box: defBox.box, flavorPrep: defBox.flavorPrep, classic: defBox.classic, flavors: defBox.flavors }); d.catUpdated = now(); APP.migrated = true; }
@@ -836,17 +858,44 @@
   }
 
   /* ----- producción ----- */
+  const isAsk = pr => pr && (pr.ask || pr.id === 'almibar');
+  function prepRows(day, p) {
+    return Array.from(p.preps.entries()).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([id, m]) => {
+      const k = `${day}|p|${id}`, dn = isDone(k), pr = prep(m.pid);
+      const fors = Array.from(m.dates).sort().filter(x => x !== day).map(dayShort);
+      const para = fors.length ? 'para el ' + fors.join(' y el ') : '';
+      if (isAsk(pr)) return `<label class="pl-row ask${dn ? ' done' : ''}"><input type="checkbox" data-done="${esc(k)}"${dn ? ' checked' : ''}>
+        <span class="pl-n">¿Tenés ${esc(pr.name.toLowerCase())}?${para ? `<small>${esc(para)}</small>` : ''}</span></label>`;
+      const sub = [batchText(m), para].filter(Boolean).join(' · ');
+      const det = [];
+      if (m.by && (m.by.size > 1 || m.ings.size || m.scraps || m.flv)) {
+        if (m.by.size > 1) det.push(Array.from(m.by.entries()).map(([n, q]) => `${qtyFmt(q)} ${n.toLowerCase().replace(/^(masa de )/, '')}`).join(' · '));
+        if (m.flv) det.push(Array.from(m.flv.entries()).map(([n, q]) => `${qtyFmt(q)} ${n}`).join(' · '));
+        (m.scraps || []).forEach(sc => det.push(`＋ ${qtyFmt(sc.qty)} ${sc.name.toLowerCase()} (de los recortes)`));
+        m.ings.forEach((q, iid) => det.push(`${ingName(iid)}: ${ingQty(iid, q)}`));
+      }
+      const rec = pr && (pr.items || []).length ? `<button type="button" class="rec-link" data-recipe="${m.pid}" data-scale="${m.qty / (m.yield || 1)}">receta</button>` : '';
+      return `<label class="pl-row${dn ? ' done' : ''}"><input type="checkbox" data-done="${esc(k)}"${dn ? ' checked' : ''}>
+        <span class="pl-q">${qtyFmt(m.qty)}<small>${esc(m.qty === 1 ? sing(m.unit) : m.unit)}</small></span>
+        <span class="pl-n">${esc(m.name)}${sub ? `<small>${esc(sub)}</small>` : ''}${det.map(d => `<small class="pl-det">${esc(d)}</small>`).join('')}</span>${rec}</label>`;
+    }).join('');
+  }
+  function ingTotals(p) {
+    if (!p.totalIng || !p.totalIng.size) return '';
+    return `<div class="pl-ings">${Array.from(p.totalIng.entries()).map(([iid, q]) => {
+      const parts = []; p.inRec.forEach((v, k) => { const [i, n] = k.split('|'); if (i === iid) parts.push([ingQty(iid, v), n]); });
+      return `<p>🍯 <b>${esc(ingName(iid))} en total: ${ingQty(iid, q)}</b>${parts.length > 1 ? `<small>${parts.map(([g, n]) => `<br>· ${esc(g)} ${esc(n)}`).join('')}</small>` : parts.length ? `<small> · para ${esc(parts[0][1])}</small>` : ''}</p>`;
+    }).join('')}</div>`;
+  }
   function planHTML(day, compact, noWarn) {
     const p = planFor(day);
     const rows = (map, kind) => Array.from(map.entries()).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([id, m]) => {
       const k = `${day}|${kind}|${id}`, dn = isDone(k);
       const fors = Array.from(m.dates).sort().filter(x => x !== day).map(dayShort);
-      const bt = kind === 'p' ? batchText(m) : '';
-      const sub = [bt, fors.length ? 'para ' + fors.join(', ') : ''].filter(Boolean).join(' · ');
-      const rec = kind === 'p' && prep(String(id).split(':')[0]) && (prep(String(id).split(':')[0]).items || []).length ? `<button type="button" class="rec-link" data-recipe="${String(id).split(':')[0]}" data-scale="${m.qty / (m.yield || 1)}">receta</button>` : '';
+      const sub = fors.length ? 'para ' + fors.join(', ') : '';
       return `<label class="pl-row${dn ? ' done' : ''}"><input type="checkbox" data-done="${esc(k)}"${dn ? ' checked' : ''}>
         <span class="pl-q">${qtyFmt(m.qty)}<small>${esc(m.qty === 1 ? sing(m.unit) : m.unit)}</small></span>
-        <span class="pl-n">${esc(m.name)}${sub ? `<small>${esc(sub)}</small>` : ''}</span>${rec}</label>`;
+        <span class="pl-n">${esc(m.name)}${sub ? `<small>${esc(sub)}</small>` : ''}</span></label>`;
     }).join('');
     const del = p.deliveries.map(o => `<div class="pl-del${o.status === 'entregado' ? ' done' : ''}" data-id="${o.id}">
         <span class="pl-dt">${esc(o.time || '—')}</span>
@@ -856,9 +905,15 @@
     const empty = !p.preps.size && !p.make.size && !p.deliveries.length;
     if (empty) return `<p class="pl-empty">Nada para este día ✨</p>`;
     return `${noWarn ? '' : p.warn.map(w => `<p class="alert">⚠︎ ${esc(w)}</p>`).join('')}
-      ${p.preps.size ? `<h4>Pre-preparar</h4><div class="pl-list">${rows(p.preps, 'p')}</div>` : ''}
+      ${p.preps.size ? `<h4>Preparar para lo que viene</h4><div class="pl-list">${prepRows(day, p)}</div>${ingTotals(p)}` : ''}
       ${p.make.size ? `<h4>Armar / hornear</h4><div class="pl-list">${rows(p.make, 'm')}</div>` : ''}
       ${p.deliveries.length && !compact ? `<h4>Entregas</h4><div class="pl-list">${del}</div>` : ''}`;
+  }
+  /* lo que se puede adelantar hoy: lo que toca preparar mañana */
+  function aheadHTML(day) {
+    const p = planFor(day); if (!p.preps.size) return '';
+    return `<div class="ahead"><h4>Si te da el tiempo, podés adelantar</h4><p class="hint left">Es lo que toca preparar el ${esc(dayShort(day))}. Si lo hacés hoy, tachalo y mañana ya no te aparece.</p>
+      <div class="pl-list">${prepRows(day, p)}</div>${ingTotals(p)}</div>`;
   }
 
   function renderProd() {
@@ -902,17 +957,17 @@
     // cosas que debían estar hechas antes y siguen sin tachar
     if (isToday) for (let i = 1; i <= 3; i++) {
       const d = addDays(day, -i), pp = planFor(d);
-      pp.preps.forEach((m, id) => { if (!isDone(`${d}|p|${id}`) && Array.from(m.dates).some(x => x >= day)) alerts.push(`Quedó pendiente del ${dayShort(d)}: ${qtyFmt(m.qty)} ${m.unit} de ${m.name}`); });
+      pp.preps.forEach((m, id) => { if (!isDone(`${d}|p|${id}`) && Array.from(m.dates).some(x => x >= day)) alerts.push(isAsk(prep(m.pid)) ? `Quedó sin tachar del ${dayShort(d)}: ¿tenés ${m.name.toLowerCase()}?` : `Quedó pendiente del ${dayShort(d)}: ${qtyFmt(m.qty)} ${m.unit} de ${m.name}`); });
       pp.make.forEach((m, id) => { if (!isDone(`${d}|m|${id}`) && Array.from(m.dates).some(x => x >= day)) alerts.push(`Quedó pendiente del ${dayShort(d)}: ${m.name}`); });
     }
     const left = pending(mk).length + pending(pr).length + dl.filter(o => o.status !== 'entregado').length;
-    return { p, dl, alerts, left, html: planHTML(day, false, true) };
+    return { p, dl, alerts, left, html: planHTML(day, false, true) + (isToday ? aheadHTML(addDays(day, 1)) : '') };
   }
   function briefText(day) {
     const p = planFor(day), lines = [`amélie · ${dayLong(day)}`];
     if (p.deliveries.length) { lines.push('', 'ENTREGAS'); p.deliveries.forEach(o => lines.push(`• ${o.time || '--:--'} ${o.client}${o.address ? ' — ' + o.address : o.pickup ? ' — retira' : ''}: ${itemsText(o)}`)); }
     if (p.make.size) { lines.push('', 'ARMAR / HORNEAR'); p.make.forEach(m => lines.push(`• ${qtyFmt(m.qty)} ${m.name}`)); }
-    if (p.preps.size) { lines.push('', 'PREPARAR'); p.preps.forEach(m => { const b = batchText(m); lines.push(`• ${qtyFmt(m.qty)} ${m.unit} ${m.name}${b ? ' (' + b + ')' : ''}`); }); }
+    if (p.preps.size) { lines.push('', 'PREPARAR'); p.preps.forEach(m => { const pr = prep(m.pid); if (isAsk(pr)) return lines.push(`• ¿Tenés ${pr.name.toLowerCase()}?`); const b = batchText(m); lines.push(`• ${qtyFmt(m.qty)} ${m.unit} ${m.name}${b ? ' (' + b + ')' : ''}`); (m.scraps || []).forEach(sc => lines.push(`  ＋ ${qtyFmt(sc.qty)} ${sc.name.toLowerCase()} (recortes)`)); m.ings && m.ings.forEach((q, iid) => lines.push(`  ${ingName(iid)}: ${ingQty(iid, q)}`)); }); p.totalIng.forEach((q, iid) => lines.push(`• ${ingName(iid)} en total: ${ingQty(iid, q)}`)); }
     return lines.join('\n');
   }
   function renderToday() {
@@ -1199,7 +1254,7 @@
   }
   function renderTotals() {
     const t = totals(draft);
-    $('#tot').innerHTML = `<div><span>Total</span><b>${money(t.total)}</b></div><div><span>Costo</span><b>${money(t.cost)}</b></div><div class="g"><span>Ganancia</span><b>${money(t.profit)}</b></div><div class="${t.due > 0.001 ? 'd' : ''}"><span>A cobrar</span><b>${money(t.due)}</b></div>`;
+    $('#tot').innerHTML = `<div><span>Total</span><b>${money(t.total)}</b></div><div><span>Costo${t.boxes ? ` <small>(${t.boxes} ${t.boxes === 1 ? "caja" : "cajas"})</small>` : ""}</span><b>${money(t.cost)}</b></div><div class="g"><span>Ganancia</span><b>${money(t.profit)}</b></div><div class="${t.due > 0.001 ? 'd' : ''}"><span>A cobrar</span><b>${money(t.due)}</b></div>`;
   }
   function saveOrder() {
     const f = $('#of');
@@ -1240,6 +1295,7 @@
         <datalist id="cats">${cats.map(c => `<option value="${esc(c)}">`).join('')}</datalist>
         <div class="row2"><label class="f"><span>Precio €</span><input name="price" inputmode="decimal" value="${p.price}"></label>
           <label class="f"><span>Otros costos € <small>(caja, packaging…)</small></span><input name="extra" inputmode="decimal" value="${p.extra || 0}"></label></div>
+        <label class="f"><span>Va en caja de medialunas <small>(cuántas cuenta cada unidad; 0 = no)</small></span><input name="mlBox" inputmode="decimal" value="${p.mlBox || 0}"></label>
         <label class="f"><span>Se arma / hornea</span><select name="lead">${[0, 1, 2, 3].map(n => `<option value="${n}"${num(p.lead) === n ? ' selected' : ''}>${n ? n + (n === 1 ? ' día antes' : ' días antes') : 'el mismo día'} de la entrega</option>`).join('')}</select></label>
         <div class="f"><span>Lleva (por cada ${esc(p.unit || 'unidad')})</span><div id="parts"></div>
           <button type="button" class="btn sm" id="addpart">＋ Receta o insumo</button></div>
@@ -1261,7 +1317,7 @@
     $('#addpart').onclick = () => { if (D().preps[0]) { p.parts.push([D().preps[0].id, 1]); draw(); } };
     $('#p-save').onclick = () => {
       if (!f.name.value.trim()) { f.name.focus(); return; }
-      Object.assign(p, { name: f.name.value.trim(), cat: f.cat.value.trim() || 'Otros', unit: f.unit.value.trim() || 'unidad', price: num(f.price.value), extra: num(f.extra.value), lead: num(f.lead.value) });
+      Object.assign(p, { name: f.name.value.trim(), cat: f.cat.value.trim() || 'Otros', unit: f.unit.value.trim() || 'unidad', price: num(f.price.value), extra: num(f.extra.value), lead: num(f.lead.value), mlBox: num(f.mlBox.value) });
       const i = D().products.findIndex(x => x.id === p.id);
       if (i >= 0) D().products[i] = p; else D().products.push(p);
       D().catUpdated = now(); changed(); closeSheet(); renderView(); toast('Producto guardado');
@@ -1693,9 +1749,9 @@
   let hiddenAt = 0;
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') { hiddenAt = now(); if (APP.dirty) sync(); }
-    else if (APP.data) { if (hiddenAt && now() - hiddenAt > 30 * 60000 && !remembered()) lock(); else pull(); }
+    else if (APP.data) { if (hiddenAt && now() - hiddenAt > 24 * 3600000 && !remembered()) lock(); else pull(); }
   });
-  let idleT; const idle = () => { clearTimeout(idleT); idleT = setTimeout(() => { if (APP.data && !remembered()) lock(); }, 30 * 60000); };
+  let idleT; const idle = () => { clearTimeout(idleT); idleT = setTimeout(() => { if (APP.data && !remembered()) lock(); }, 24 * 3600000); };
   ['click', 'keydown', 'touchstart'].forEach(ev => document.addEventListener(ev, idle, { passive: true })); idle();
   window.addEventListener('beforeunload', e => { if (APP.dirty && cfg.token) { sync(); e.preventDefault(); e.returnValue = ''; } });
 

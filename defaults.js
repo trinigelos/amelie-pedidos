@@ -2,7 +2,7 @@
    Precios de venta: www.amelie-argentina.com. Insumos y recetas: planillas de costos de amélie.
    Todo se puede editar desde la app (pestaña Recetas y Ajustes) y queda guardado ahí. */
 window.AMELIE_DEFAULTS = {
-  v: 4,
+  v: 5,
   settings: { gs: 0.15, markup: 0.8 },
 
   /* precio = € por unidad */
@@ -36,7 +36,8 @@ window.AMELIE_DEFAULTS = {
     { id: 'i-azucar-cana',   name: 'Azúcar de caña',        unit: 'kg', price: 3.00 },
     { id: 'i-oreo',          name: 'Oreos (154 g, Il Gigante)', unit: 'paq', price: 0.99 },
     { id: 'i-leche',         name: 'Leche',                 unit: 'l',  price: 0.90 },
-    { id: 'i-choco-blanco',  name: 'Chocolate blanco',      unit: 'kg', price: 6.20 }
+    { id: 'i-choco-blanco',  name: 'Chocolate blanco',      unit: 'kg', price: 6.20 },
+    { id: 'i-caja-ml',       name: 'Caja de medialunas (entran 12)', unit: 'u', price: 0.40 }
   ],
 
   /* recetas (preparaciones). rinde = cuántas "unidades" salen por tanda.
@@ -49,7 +50,7 @@ window.AMELIE_DEFAULTS = {
     { id: 'crema-pastelera', name: 'Crema pastelera', unit: 'g', yield: 500, lead: 1,
       notes: 'Rinde estimado (~500 g por tanda): corregilo si te da distinto.',
       items: [['i-huevo', 2], ['i-leche', 0.25], ['i-azucar', 0.15], ['i-maicena', 0.025], ['i-harina', 0.02]] },
-    { id: 'almibar', name: 'Almíbar', unit: 'porciones', yield: 32, lead: 1,
+    { id: 'almibar', name: 'Almíbar', unit: 'porciones', yield: 32, lead: 1, ask: true,
       notes: 'Estimado: agua y 250 g de azúcar para pincelar una tanda de 32 medialunas. Corregilo con tu receta.',
       items: [['i-azucar', 0.25]] },
     { id: 'alfajor-maicena', name: 'Alfajores de maicena', unit: 'alfajores', yield: 50, lead: 2,
@@ -77,14 +78,14 @@ window.AMELIE_DEFAULTS = {
 
   /* parts: [receta o insumo, cantidad por cada unidad vendida] */
   products: [
-    { id: 'medialunas', cat: 'Panadería', name: 'Medialunas de manteca', unit: 'docena', price: 15, extra: 0, lead: 0,
+    { id: 'medialunas', cat: 'Panadería', name: 'Medialunas de manteca', unit: 'docena', price: 15, extra: 0, lead: 0, mlBox: 12,
       parts: [['medialunas', 12], ['almibar', 12]] },
-    { id: 'medialuna-unidad', cat: 'Panadería', name: 'Medialuna de manteca (suelta)', unit: 'unidad', price: 1.25, extra: 0, lead: 0,
+    { id: 'medialuna-unidad', cat: 'Panadería', name: 'Medialuna de manteca (suelta)', unit: 'unidad', price: 1.25, extra: 0, lead: 0, mlBox: 1,
       parts: [['medialunas', 1], ['almibar', 1]] },
-    { id: 'factura-crema', cat: 'Panadería', name: 'Factura con crema pastelera', unit: 'unidad', price: 1.75, extra: 0, lead: 0,
+    { id: 'factura-crema', cat: 'Panadería', name: 'Factura con crema pastelera', unit: 'unidad', price: 1.75, extra: 0, lead: 0, mlBox: 1,
       scraps: { prep: 'medialunas', per: 4 },
       parts: [['crema-pastelera', 40], ['almibar', 1]] },
-    { id: 'medialuna-ddl', cat: 'Panadería', name: 'Medialuna con dulce de leche', unit: 'unidad', price: 1.75, extra: 0, lead: 0,
+    { id: 'medialuna-ddl', cat: 'Panadería', name: 'Medialuna con dulce de leche', unit: 'unidad', price: 1.75, extra: 0, lead: 0, mlBox: 1,
       parts: [['medialunas', 1], ['i-ddl', 0.04], ['almibar', 1]] },
     { id: 'helado-ddl', cat: 'Helado', name: 'Helado de dulce de leche 400 g', unit: 'pote', price: 6, extra: 0, lead: 0,
       parts: [['base-helado', 1]] },
