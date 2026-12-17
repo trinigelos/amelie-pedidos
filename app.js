@@ -1136,6 +1136,7 @@
           <div class="seg small" id="paym">${Object.entries(PAY).map(([k, v]) => `<button type="button" data-pm="${k}" class="${draft.payMethod === k ? 'on' : ''}">${v}</button>`).join('')}</div></div>
         <label class="f"><span>Notas</span><textarea name="notes" rows="2" placeholder="Alergias, dedicatoria, cómo entregar…">${esc(draft.notes)}</textarea></label>
         <div class="tot" id="tot"></div>
+        <div class="cost-det" id="cost-det" hidden></div>
       </form>
       <div class="sh-f">
         ${o ? '<button class="btn danger" id="o-del">Eliminar</button>' : ''}
@@ -1282,9 +1283,44 @@
         <div class="flv-s"><button type="button" data-fl="-${id}" aria-label="menos">−</button><b>${fl[id] || 0}</b><button type="button" data-fl="+${id}" aria-label="más">＋</button></div></div>`).join('')}</div>
     </div>`;
   }
+  /* desglose de costos: de dónde sale cada número */
+  const qU = (q, u) => `${qtyFmt(Math.round(q * 1000) / 1000)} ${u}`;
+  function partLines(p, mult) {
+    const out = [];
+    (p.parts || []).forEach(([id, q]) => {
+      const n = num(q) * mult, pr = prep(id), ig = !pr && ing(id);
+      if (pr) {
+        const uc = recipeUnitCost(pr);
+        let how;
+        if ((pr.items || []).length) { const b = recipeBatch(pr); how = `tanda ${money(b.total)} (insumos ${money(b.sub)} + gastos ${Math.round(GS() * 100)}% ${money(b.gs)}${b.labor ? ' + mano de obra ' + money(b.labor) : ''}) ÷ ${qtyFmt(num(pr.yield) || 1)} ${pr.unit} = ${moneyU(uc)} c/u`; }
+        else how = uc ? `costo cargado a mano: ${moneyU(uc)} por ${sing(pr.unit)}` : '⚠︎ sin costo: falta la receta';
+        out.push({ t: `${qU(n, pr.unit)} de ${pr.name}`, d: how, c: uc * n });
+      } else if (ig) {
+        const c = num(ig.price) * n * (1 + GS());
+        out.push({ t: `${ingQty(id, n)} de ${ig.name}`, d: `${money(ig.price)} por ${ig.unit} + ${Math.round(GS() * 100)}% gastos`, c });
+      }
+    });
+    if (num(p.extra)) out.push({ t: 'Otros costos', d: 'cargado en el producto', c: num(p.extra) * mult });
+    return out;
+  }
+  const lineRowsHTML = rows => rows.map(r => `<div class="cd-r"><span>${esc(r.t)}<small>${esc(r.d)}</small></span><b>${moneyU(r.c)}</b></div>`).join('');
+  function orderCostHTML(o) {
+    const t = totals(o); let h = '';
+    o.items.forEach(l => {
+      const p = l.pid && prod(l.pid);
+      if (p) h += `<div class="cd-g"><div class="cd-h"><b>${qtyFmt(l.qty)} × ${esc(p.name)}</b><b>${money(lineCost(l))}</b></div>${lineRowsHTML(partLines(p, num(l.qty)))}</div>`;
+      else h += `<div class="cd-g"><div class="cd-h"><b>${qtyFmt(l.qty)} × ${esc(l.name)}</b><b>${money(lineCost(l))}</b></div><div class="cd-r"><span>costo cargado a mano<small>${money(l.cost || 0)} c/u</small></span><b></b></div></div>`;
+    });
+    if (t.boxes) { const bi = ing('i-caja-ml'), pz = o.items.reduce((s2, l) => { const p = l.pid && prod(l.pid); return s2 + (p ? num(p.mlBox) * num(l.qty) : 0); }, 0);
+      h += `<div class="cd-g"><div class="cd-h"><b>${t.boxes} ${t.boxes === 1 ? 'caja' : 'cajas'} de medialunas</b><b>${money(t.boxes * num(bi && bi.price))}</b></div><div class="cd-r"><span>${qtyFmt(pz)} piezas, hasta 12 por caja<small>${money(bi && bi.price)} cada caja</small></span><b></b></div></div>`; }
+    return h + `<div class="cd-tot"><span>Costo total</span><b>${money(t.cost)}</b></div>`;
+  }
   function renderTotals() {
     const t = totals(draft);
-    $('#tot').innerHTML = `<div><span>Total</span><b>${money(t.total)}</b></div><div><span>Costo${t.boxes ? ` <small>(${t.boxes} ${t.boxes === 1 ? "caja" : "cajas"})</small>` : ""}</span><b>${money(t.cost)}</b></div><div class="g"><span>Ganancia</span><b>${money(t.profit)}</b></div><div class="${t.due > 0.001 ? 'd' : ''}"><span>A cobrar</span><b>${money(t.due)}</b></div>`;
+    const open = $('#cost-det') && !$('#cost-det').hidden;
+    $('#tot').innerHTML = `<div><span>Total</span><b>${money(t.total)}</b></div><div class="cd-btn" id="cd-btn" role="button" title="Ver desglose"><span>Costo ▾${t.boxes ? ` <small>(${t.boxes} ${t.boxes === 1 ? "caja" : "cajas"})</small>` : ""}</span><b>${money(t.cost)}</b></div><div class="g"><span>Ganancia</span><b>${money(t.profit)}</b></div><div class="${t.due > 0.001 ? 'd' : ''}"><span>A cobrar</span><b>${money(t.due)}</b></div>`;
+    const cd = $('#cost-det'); if (cd) { cd.hidden = !open; if (open) cd.innerHTML = orderCostHTML(draft); }
+    $('#cd-btn').onclick = () => { const c = $('#cost-det'); c.hidden = !c.hidden; if (!c.hidden) c.innerHTML = orderCostHTML(draft); };
   }
   function saveOrder() {
     const f = $('#of');
@@ -1310,6 +1346,7 @@
     const drawCost = () => {
       const tmp = { ...p, price: num($('#pf').price.value), extra: num($('#pf').extra.value) };
       const c = productCost(tmp);
+      $('#pcd').innerHTML = `<h4 class="r-h4">De dónde sale el costo</h4>${lineRowsHTML(partLines(tmp, 1))}${tmp.mlBox ? `<div class="cd-r"><span>Caja de medialunas<small>se suma en cada pedido: ${money((ing('i-caja-ml') || {}).price)} cada 12 piezas</small></span><b></b></div>` : ''}<div class="cd-tot"><span>Costo por ${esc(p.unit || 'unidad')}</span><b>${money(c)}</b></div>`;
       $('#pcost').innerHTML = `Costo por ${esc(p.unit || 'unidad')}: <b>${money(c)}</b> · ganancia <b>${money(tmp.price - c)}</b>${tmp.price ? ` (${Math.round((tmp.price - c) / tmp.price * 100)}%)` : ''}`;
     };
     const draw = () => {
@@ -1329,7 +1366,7 @@
         <label class="f"><span>Se arma / hornea</span><select name="lead">${[0, 1, 2, 3].map(n => `<option value="${n}"${num(p.lead) === n ? ' selected' : ''}>${n ? n + (n === 1 ? ' día antes' : ' días antes') : 'el mismo día'} de la entrega</option>`).join('')}</select></label>
         <div class="f"><span>Lleva (por cada ${esc(p.unit || 'unidad')})</span><div id="parts"></div>
           <button type="button" class="btn sm" id="addpart">＋ Receta o insumo</button></div>
-        <p class="pcost" id="pcost"></p>
+        <p class="pcost" id="pcost"></p><div class="cost-det" id="pcd"></div>
       </form>
       <div class="sh-f">${id ? '<button class="btn danger" id="p-del">Eliminar</button>' : ''}<button class="btn primary" id="p-save">Guardar</button></div>`);
     const f = $('#pf');
