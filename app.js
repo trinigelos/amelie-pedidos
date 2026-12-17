@@ -295,14 +295,14 @@
         }
         // facturas que salen de recortes de otra masa
         if (p.scraps && prep(p.scraps.prep) && addDays(o.date, -num(prep(p.scraps.prep).lead)) === day) {
-          scraps.push({ pid: p.id, name: p.name, qty: num(l.qty), prep: p.scraps.prep, per: num(p.scraps.per) || 1 });
+          scraps.push({ pid: p.id, name: p.name, qty: num(l.qty), prep: p.scraps.prep, per: num(p.scraps.per) || 1, date: o.date });
         }
       }
     }
     // ¿alcanzan los recortes?
     const warn = [];
     const byPrep = {};
-    scraps.forEach(s => { const k = s.prep + '|' + s.pid; byPrep[k] = byPrep[k] || { ...s, qty: 0 }; byPrep[k].qty += s.qty; });
+    scraps.forEach(s => { const k = s.prep + '|' + s.pid; byPrep[k] = byPrep[k] || { ...s, qty: 0, dates: new Set() }; byPrep[k].qty += s.qty; byPrep[k].dates.add(s.date); });
     Object.values(byPrep).forEach(s => {
       const pr = prep(s.prep), m = preps.get(s.prep);
       const batches = m ? Math.ceil(m.qty / (num(pr.yield) || 1)) : 0;
@@ -310,7 +310,9 @@
       if (need > batches) warn.push(`${qtyFmt(s.qty)} ${s.name}: salen de los recortes de ${pr.name.toLowerCase()} (${s.per} por tanda), así que necesitás ${need} tandas. Con las medialunas pedidas hacés ${batches} ${batches === 1 ? 'tanda' : 'tandas'}: te faltan ${need - batches}.`);
     });
     // facturas dentro del bloque de su masa
-    Object.values(byPrep).forEach(sc => { const m = preps.get(sc.prep); if (m) (m.scraps = m.scraps || []).push(sc); });
+    Object.values(byPrep).forEach(sc => { let m = preps.get(sc.prep); const pr = prep(sc.prep);
+      if (!m) { m = { name: pr.name, unit: pr.unit, qty: 0, dates: new Set(), yield: num(pr.yield) || 1, by: new Map(), ings: new Map(), pid: sc.prep }; preps.set(sc.prep, m); }
+      sc.dates.forEach(d => m.dates.add(d)); (m.scraps = m.scraps || []).push(sc); });
     // insumos destacados (los que se agregan a mano: dulce de leche, chocolate…), sumando también lo que va dentro de las recetas
     const hl = new Set(); D().products.forEach(p => (p.parts || []).forEach(([iid]) => { if (!prep(iid) && ing(iid)) hl.add(iid); }));
     const totalIng = new Map(direct);
@@ -859,20 +861,37 @@
 
   /* ----- producción ----- */
   const isAsk = pr => pr && (pr.ask || pr.id === 'almibar');
-  function prepRows(day, p) {
-    return Array.from(p.preps.entries()).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([id, m]) => {
+  const prepList = (day, p, keep) => Array.from(p.preps.entries()).filter(([, m]) => !keep || keep(m)).map(([id, m]) => [day, id, m]);
+  const minDate = m => Array.from(m.dates).sort()[0];
+  function prepRows(day, p) { return prepRowsL(prepList(day, p)); }
+  function prepRowsL(list) {
+    return list.sort((a, b) => a[2].name.localeCompare(b[2].name)).map(([day, id, m, note]) => {
       const k = `${day}|p|${id}`, dn = isDone(k), pr = prep(m.pid);
       const fors = Array.from(m.dates).sort().filter(x => x !== day).map(dayShort);
-      const para = fors.length ? 'para el ' + fors.join(' y el ') : '';
+      const para = [note, fors.length ? 'para el ' + fors.join(' y el ') : ''].filter(Boolean).join(' · ');
       if (isAsk(pr)) return `<label class="pl-row ask${dn ? ' done' : ''}"><input type="checkbox" data-done="${esc(k)}"${dn ? ' checked' : ''}>
         <span class="pl-n">¿Tenés ${esc(pr.name.toLowerCase())}?${para ? `<small>${esc(para)}</small>` : ''}</span></label>`;
+      if (m.scraps || m.pid === 'medialunas') {
+        const fact = (m.scraps || []).reduce((a, sc) => a + sc.qty, 0), y = m.yield || 1;
+        const need = Math.max(Math.ceil(Math.round(m.qty / y * 100) / 100), ...(m.scraps || []).map(sc => Math.ceil(sc.qty / sc.per)));
+        const tot = m.qty + fact, box = Math.ceil(tot / 12 - 1e-9);
+        const d2 = [];
+        if (m.qty) d2.push(`${qtyFmt(m.qty)} ${m.qty === 1 ? 'medialuna' : 'medialunas'}${m.by.size > 1 ? ' ('  + Array.from(m.by.entries()).map(([n, q]) => `${qtyFmt(q)} ${/dulce/i.test(n) ? 'con dulce de leche' : 'de manteca'}`).join(' · ') + ')' : ''}`);
+        (m.scraps || []).forEach(sc => d2.push(`${qtyFmt(sc.qty)} ${/crema/i.test(sc.name) ? 'facturas con crema' : sc.name.toLowerCase()} (de los recortes)`));
+        m.ings.forEach((q, iid) => d2.push(`${ingName(iid)}: ${ingQty(iid, q)}`));
+        d2.push(`Masa: ${need} ${need === 1 ? 'tanda' : 'tandas'} · ${box} ${box === 1 ? 'caja' : 'cajas'}`);
+        const rec = `<button type="button" class="rec-link" data-recipe="${m.pid}" data-scale="${need}">receta</button>`;
+        return `<label class="pl-row big${dn ? ' done' : ''}"><input type="checkbox" data-done="${esc(k)}"${dn ? ' checked' : ''}>
+          <span class="pl-q">${qtyFmt(tot)}<small>${tot === 1 ? 'pieza' : 'piezas'}</small></span>
+          <span class="pl-n">🥐 Medialunas${fact ? ' y facturas' : ''}${para ? `<small>${esc(para)}</small>` : ''}${d2.map(d => `<small class="pl-det">${esc(d)}</small>`).join('')}</span>${rec}</label>`;
+      }
       const sub = [batchText(m), para].filter(Boolean).join(' · ');
       const det = [];
-      if (m.by && (m.by.size > 1 || m.ings.size || m.scraps || m.flv)) {
+      if (m.by && (m.by.size > 1 || m.scraps || m.flv || (m.ings.size && (m.pid === 'medialunas' || (pr && pr.showIngs))))) {
         if (m.by.size > 1) det.push(Array.from(m.by.entries()).map(([n, q]) => `${qtyFmt(q)} ${n.toLowerCase().replace(/^(masa de )/, '')}`).join(' · '));
         if (m.flv) det.push(Array.from(m.flv.entries()).map(([n, q]) => `${qtyFmt(q)} ${n}`).join(' · '));
         (m.scraps || []).forEach(sc => det.push(`＋ ${qtyFmt(sc.qty)} ${sc.name.toLowerCase()} (de los recortes)`));
-        m.ings.forEach((q, iid) => det.push(`${ingName(iid)}: ${ingQty(iid, q)}`));
+        if (m.pid === 'medialunas' || (pr && pr.showIngs)) m.ings.forEach((q, iid) => det.push(`${ingName(iid)}: ${ingQty(iid, q)}`));
       }
       const rec = pr && (pr.items || []).length ? `<button type="button" class="rec-link" data-recipe="${m.pid}" data-scale="${m.qty / (m.yield || 1)}">receta</button>` : '';
       return `<label class="pl-row${dn ? ' done' : ''}"><input type="checkbox" data-done="${esc(k)}"${dn ? ' checked' : ''}>
@@ -887,7 +906,7 @@
       return `<p>🍯 <b>${esc(ingName(iid))} en total: ${ingQty(iid, q)}</b>${parts.length > 1 ? `<small>${parts.map(([g, n]) => `<br>· ${esc(g)} ${esc(n)}`).join('')}</small>` : parts.length ? `<small> · para ${esc(parts[0][1])}</small>` : ''}</p>`;
     }).join('')}</div>`;
   }
-  function planHTML(day, compact, noWarn) {
+  function planHTML(day, compact, noWarn, mainList) {
     const p = planFor(day);
     const rows = (map, kind) => Array.from(map.entries()).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([id, m]) => {
       const k = `${day}|${kind}|${id}`, dn = isDone(k);
@@ -902,19 +921,20 @@
         <span class="pl-dn"><b>${esc(o.client)}</b>${o.address ? `<small>${o.pickup ? '🏠' : '📍'} ${esc(o.address)}${distTag(o)}</small>` : ''}<small>${esc(itemsText(o))}</small></span>
         <button class="mini${o.status === 'entregado' ? ' on' : ''}" data-deliver="${o.id}">${o.status === 'entregado' ? '✓ Entregado' : 'Entregar'}</button>
       </div>`).join('');
-    const empty = !p.preps.size && !p.make.size && !p.deliveries.length;
-    if (empty) return `<p class="pl-empty">Nada para este día ✨</p>`;
+    const empty = !(mainList ? mainList.length : p.preps.size) && !p.make.size && !p.deliveries.length;
+    if (empty && !mainList) return `<p class="pl-empty">Nada para este día ✨</p>`;
     return `${noWarn ? '' : p.warn.map(w => `<p class="alert">⚠︎ ${esc(w)}</p>`).join('')}
-      ${p.preps.size ? `<h4>Preparar para lo que viene</h4><div class="pl-list">${prepRows(day, p)}</div>${ingTotals(p)}` : ''}
+      ${mainList ? (mainList.length ? `<h4>${day === todayS() ? "Preparar hoy para mañana" : "Preparar este día"}</h4><div class="pl-list">${prepRowsL(mainList)}</div>` : '') : p.preps.size ? `<h4>Preparar para lo que viene</h4><div class="pl-list">${prepRows(day, p)}</div>` : ''}
       ${p.make.size ? `<h4>Armar / hornear</h4><div class="pl-list">${rows(p.make, 'm')}</div>` : ''}
       ${p.deliveries.length && !compact ? `<h4>Entregas</h4><div class="pl-list">${del}</div>` : ''}`;
   }
   /* lo que se puede adelantar hoy: lo que toca preparar mañana */
-  function aheadHTML(day) {
-    const p = planFor(day); if (!p.preps.size) return '';
-    return `<div class="ahead"><h4>Si te da el tiempo, podés adelantar</h4><p class="hint left">Es lo que toca preparar el ${esc(dayShort(day))}. Si lo hacés hoy, tachalo y mañana ya no te aparece.</p>
-      <div class="pl-list">${prepRows(day, p)}</div>${ingTotals(p)}</div>`;
+  function aheadHTML(list, day) {
+    if (!list.length) return '';
+    return `<div class="ahead"><h4>Si te da el tiempo, podés adelantar</h4><p class="hint left">Es para el ${esc(dayShort(addDays(day, 2)))} o después. Si lo hacés hoy, tachalo y ya no te aparece.</p>
+      <div class="pl-list">${prepRowsL(list)}</div></div>`;
   }
+
 
   function renderProd() {
     const t = todayS();
@@ -955,19 +975,22 @@
       const fm = flvMissing(o); if (fm && o.status !== 'entregado') alerts.push(`${o.client}: faltan elegir ${fm} gustos de la Caja de Navidad`);
     });
     // cosas que debían estar hechas antes y siguen sin tachar
+    const tm = addDays(day, 1);
+    const main = prepList(day, p, m => !isToday || minDate(m) <= tm), later = isToday ? prepList(day, p, m => minDate(m) > tm).concat(prepList(tm, planFor(tm))) : [];
     if (isToday) for (let i = 1; i <= 3; i++) {
       const d = addDays(day, -i), pp = planFor(d);
-      pp.preps.forEach((m, id) => { if (!isDone(`${d}|p|${id}`) && Array.from(m.dates).some(x => x >= day)) alerts.push(isAsk(prep(m.pid)) ? `Quedó sin tachar del ${dayShort(d)}: ¿tenés ${m.name.toLowerCase()}?` : `Quedó pendiente del ${dayShort(d)}: ${qtyFmt(m.qty)} ${m.unit} de ${m.name}`); });
+      pp.preps.forEach((m, id) => { if (!isDone(`${d}|p|${id}`) && Array.from(m.dates).some(x => x >= day)) (minDate(m) <= tm ? main : later).push([d, id, m, 'quedó del ' + dayShort(d)]); });
       pp.make.forEach((m, id) => { if (!isDone(`${d}|m|${id}`) && Array.from(m.dates).some(x => x >= day)) alerts.push(`Quedó pendiente del ${dayShort(d)}: ${m.name}`); });
     }
-    const left = pending(mk).length + pending(pr).length + dl.filter(o => o.status !== 'entregado').length;
-    return { p, dl, alerts, left, html: planHTML(day, false, true) + (isToday ? aheadHTML(addDays(day, 1)) : '') };
+    const left = pending(mk).length + main.filter(([d, id]) => !isDone(`${d}|p|${id}`)).length + dl.filter(o => o.status !== 'entregado').length;
+    const html = planHTML(day, false, true, main) + (isToday ? aheadHTML(later, day) : '');
+    return { p, dl, alerts, left, html: html.trim() ? html : '<p class="pl-empty">Nada para este día ✨</p>' };
   }
   function briefText(day) {
     const p = planFor(day), lines = [`amélie · ${dayLong(day)}`];
     if (p.deliveries.length) { lines.push('', 'ENTREGAS'); p.deliveries.forEach(o => lines.push(`• ${o.time || '--:--'} ${o.client}${o.address ? ' — ' + o.address : o.pickup ? ' — retira' : ''}: ${itemsText(o)}`)); }
     if (p.make.size) { lines.push('', 'ARMAR / HORNEAR'); p.make.forEach(m => lines.push(`• ${qtyFmt(m.qty)} ${m.name}`)); }
-    if (p.preps.size) { lines.push('', 'PREPARAR'); p.preps.forEach(m => { const pr = prep(m.pid); if (isAsk(pr)) return lines.push(`• ¿Tenés ${pr.name.toLowerCase()}?`); const b = batchText(m); lines.push(`• ${qtyFmt(m.qty)} ${m.unit} ${m.name}${b ? ' (' + b + ')' : ''}`); (m.scraps || []).forEach(sc => lines.push(`  ＋ ${qtyFmt(sc.qty)} ${sc.name.toLowerCase()} (recortes)`)); m.ings && m.ings.forEach((q, iid) => lines.push(`  ${ingName(iid)}: ${ingQty(iid, q)}`)); }); p.totalIng.forEach((q, iid) => lines.push(`• ${ingName(iid)} en total: ${ingQty(iid, q)}`)); }
+    if (p.preps.size) { lines.push('', 'PREPARAR'); p.preps.forEach(m => { const pr = prep(m.pid); if (isAsk(pr)) return lines.push(`• ¿Tenés ${pr.name.toLowerCase()}?`); const b = batchText(m); lines.push(`• ${qtyFmt(m.qty)} ${m.unit} ${m.name}${b ? ' (' + b + ')' : ''}`); (m.scraps || []).forEach(sc => lines.push(`  ＋ ${qtyFmt(sc.qty)} ${sc.name.toLowerCase()} (recortes)`)); (m.pid === "medialunas") && m.ings && m.ings.forEach((q, iid) => lines.push(`  ${ingName(iid)}: ${ingQty(iid, q)}`)); }); }
     return lines.join('\n');
   }
   function renderToday() {
