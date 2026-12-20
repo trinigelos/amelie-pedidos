@@ -1025,7 +1025,7 @@
     }
     const shop = shoppingFor(APP.week, addDays(APP.week, 6));
     const xm = { boxes: 0, by: {}, miss: 0, orders: [], P: null };
-    live().filter(o => o.status !== 'cancelado' && o.date >= APP.week && o.date <= addDays(APP.week, 6)).forEach(o => o.items.forEach(l => {
+    live().filter(o => o.status !== 'cancelado' && o.status !== 'entregado' && o.date >= APP.week && o.date <= addDays(APP.week, 6)).forEach(o => o.items.forEach(l => {
       const p = l.pid && prod(l.pid); if (!p || !p.flavors) return;
       xm.P = p; xm.boxes += num(l.qty); Object.entries(l.flavors || {}).forEach(([id, n]) => { xm.by[id] = (xm.by[id] || 0) + num(n); });
       const m = flvNeed(l, p) - flvSum(l); if (m > 0) { xm.miss += m; xm.orders.push(o.client); }
