@@ -674,8 +674,8 @@
       return q.given ? [unitId, q.n] : [boxId, q.n];
     };
     return [
-      [/medialunas?\s+(?:con|rellenas? de)\s+dulce de leche|medialunas? de dulce de leche/, q => ['medialuna-ddl', q.n]],
-      [/facturas?|crema pastelera|cornetti alla crema/, q => ['factura-crema', q.n]],
+      [/medialunas?\s+(?:con|rellenas? de|al)\s+dulce de leche|medialunas? de dulce de leche|cornetti? al dulce de leche/, (q, c) => ['medialuna-ddl', c.doz && !q.units ? q.n * 12 : q.n]],
+      [/facturas?|crema pastelera|cornetti alla crema/, (q, c) => ['factura-crema', c.doz && !q.units ? q.n * 12 : q.n]],
       [/medialunas?|cornetti|croissants?/, (q, c) => { const U = exists('medialuna-unidad') ? 'medialuna-unidad' : null; if (c.doz) return ['medialunas', q.n]; if (q.units) return U ? [U, q.n] : ['medialunas', q.n / 12]; if (!q.given) return ['medialunas', 1]; if (q.n % 12 === 0 && !c.unitsWord) return ['medialunas', q.n / 12]; return U ? [U, q.n] : ['medialunas', q.n / 12]; }],
       [/caja (?:de )?navidad|navidad|navidena|natale|natalizi/, q => ['caja-navidad', q.n]],
       [/brownie blanco|brownie bianco/, (q, c) => [c.box || !q.given || q.n % 5 === 0 ? 'alfajor-brownie-blanco' : 'alfajor-brownie-u', c.box || !q.given ? q.n : (q.n % 5 === 0 ? q.n / 5 : q.n)]],
@@ -693,8 +693,32 @@
       [/helado|gelato/, q => ['helado-ddl', q.n]]
     ];
   }
+  const FLV_ALIAS = [['blanco', ['brownie blanco', 'brownie bianco']], ['negro', ['brownie negro', 'brownie fondente']], ['brownierojo', ['brownie frutos rojos', 'brownie ai frutti rossi', 'brownie frutti rossi']],
+    ['frutal', ['bosque nevado', 'bosco innevato', 'frutal']], ['nutella', ['nutella']], ['bonobon', ['bonobon']], ['praline', ['praline', 'pralinato']], ['chocotorta', ['chocotorta']],
+    ['lemon', ['lemon', 'limone', 'limon']], ['maicena', ['maicena', 'maizena']], ['chocolate', ['chocolate', 'cioccolato', 'mardel']], ['blanco', ['blanco', 'bianco']], ['negro', ['negro', 'fondente']]];
+  function parseFlavors(p, txt) {
+    const fl = {};
+    plain(txt).split(/,|;|\+|\s+y\s+|\s+e\s+/).forEach(piece => {
+      const s = piece.replace(/[—–-]\s*€?\s*\d+([.,]\d+)?\s*€?/g, '').trim(); if (!s) return;
+      const own = (p.flavors || []).map(([id, name]) => [id, [plain(name)]]);
+      const hit = [...FLV_ALIAS, ...own].find(([id, al]) => (p.flavors || []).some(x => x[0] === id) && al.some(a => s.includes(a)));
+      if (!hit) return;
+      const m = s.match(/^(\d+)\s*(?:x\b)?/) || s.match(/\bx\s*(\d+)\s*$/) || s.match(/(\d+)\s*$/);
+      fl[hit[0]] = (fl[hit[0]] || 0) + (m ? +m[1] : 1);
+    });
+    return fl;
+  }
   function findProducts(line) {
     const out = [], p = plain(line);
+    const xm = p.match(/caja (?:de )?navidad|scatola (?:di )?natale|caja navidena|navidad|natale/);
+    if (xm && prod('caja-navidad')) {
+      const P = prod('caja-navidad'), qb = qtyBefore(p, xm.index);
+      const rest = line.slice(line.toLowerCase().indexOf(':') > -1 && line.indexOf(':') > xm.index ? line.indexOf(':') + 1 : 0);
+      const fl = line.indexOf(':') > -1 ? parseFlavors(P, rest) : {};
+      const it = { pid: 'caja-navidad', qty: qb ? qb.n : 1 };
+      if (Object.keys(fl).length) it.flavors = fl;
+      return [it];
+    }
     const pieces = p.split(/,|;|\+|\s+y\s+|\s+e\s+|\s+mas\s+|\s+piu\s+/);
     for (const piece of pieces) {
       let hit = false;
@@ -726,15 +750,18 @@
       let v;
       if ((v = label(l, /^(nombre|cliente|name|nome|a nombre de)\s*[:\-–]\s*/i)) != null) { r.client = v; used.add(i); return; }
       if ((v = label(l, /^(tel[eé]fono|tel|cel(?:ular)?|whatsapp|wa|telefono|cellulare)\s*[:\-–.]?\s*/i)) != null && /\d{6}/.test(v.replace(/\D/g, ''))) { r.phone = v; used.add(i); return; }
-      if ((v = label(l, /^(direcci[oó]n|domicilio|dir|indirizzo|entrega en|consegna a|envio a|env[ií]o)\s*[:\-–]\s*/i)) != null) { r.address = v; used.add(i); }
+      if ((v = label(l, /^(direcci[oó]n|domicilio|dir|indirizzo|zona|entrega en|consegna a|envio a|env[ií]o)(?:\s*\/\s*[a-zà-ú]+)?\s*[:\-–]\s*/i)) != null) { if (v) r.address = v; used.add(i); return; }
+      if ((v = label(l, /^(modalidad|modalit[aà]|entrega|consegna)\s*[:\-–]\s*/i)) != null) { const pv = plain(v); if (/retir|ritir/.test(pv)) { r.pickup = true; if (/parma/.test(pv)) r.pickupAt = /stazione/.test(pv) ? 'Stazione dei Treni di Parma' : 'Estación de trenes de Parma'; } else if (/envio|domicilio|consegna/.test(pv)) r.pickup = false; used.add(i); return; }
+      if (/^(total|totale)\b\s*[:\-–]?/i.test(pl) || /^[!¡,.\s]*(hola|ciao)?[!¡,.\s]*(quiero hacer|quisiera hacer|vorrei fare|vorrei prenotare)\b/.test(pl)) { used.add(i); return; }
+      if ((v = label(l, /^(mensaje|messaggio)\s*[:\-–]\s*/i)) != null) { if (v) r.notes.push(v); used.add(i); return; }
       if ((v = label(l, /^(notas?|aclaraci[oó]n(?:es)?|obs(?:ervaciones)?|alergias?|dedicatoria)\s*[:\-–]\s*/i)) != null) { r.notes.push(l); used.add(i); return; }
       if (!r.date) { const d = parseDate(l); if (d) { r.date = d; if (/^(fecha|entrega|dia|día|data|para el|per il)\b/i.test(pl) || l.length < 40) used.add(i); } }
       if (!r.time) { const t = parseTime(l); if (t) { r.time = t; if (l.length < 30) used.add(i); } }
-      if (/\b(retira|retiro|paso a buscar|lo busco|ritiro|passo a prendere|vengo a buscar)\b/.test(pl)) { r.pickup = true; used.add(i); }
+      if (r.pickup !== false && /\b(retira|retiro|paso a buscar|lo busco|ritiro|passo a prendere|vengo a buscar)\b/.test(pl)) { r.pickup = true; used.add(i); }
       if (!r.phone) { const m = l.match(/(\+?\d[\d\s.\-]{7,}\d)/); if (m && m[1].replace(/\D/g, '').length >= 9) { r.phone = m[1].trim(); if (l.replace(m[1], '').trim().length < 12) used.add(i); } }
       if (!r.address && ADDR_RE.test(l)) { r.address = l.replace(/^(en|a|in|entrega en|consegna in)\s+/i, '').replace(/\s*(por favor|grazie|gracias)\.?$/i, '').trim(); used.add(i); }
       const its = findProducts(l);
-      if (its.length) { its.forEach(x => { const e = r.items.find(y => y.pid === x.pid); if (e) e.qty += x.qty; else r.items.push(x); }); used.add(i); }
+      if (its.length) { its.forEach(x => { const e = r.items.find(y => y.pid === x.pid); if (e) { e.qty += x.qty; if (x.flavors) { e.flavors = e.flavors || {}; Object.entries(x.flavors).forEach(([k, n]) => e.flavors[k] = (e.flavors[k] || 0) + n); } } else r.items.push(x); }); used.add(i); }
     });
     // el nombre: primera línea corta sin números ni productos, o "soy …"
     if (!r.client) {
@@ -745,6 +772,7 @@
         if (i >= 0) { r.client = lines[i].replace(/[.,!]+$/, ''); used.add(i); }
       }
     }
+    if (r.pickup && !r.address && r.pickupAt) r.address = r.pickupAt;
     lines.forEach((l, i) => { if (!used.has(i) && !/^(hola|buen[oa]s?|ciao|salve|gracias|grazie|saludos|un saludo|besos?)\b[!.,\s]*$/i.test(plain(l))) r.notes.push(l); });
     return r;
   }
@@ -1197,7 +1225,12 @@
       if (r.time) { f.time.value = r.time; got.push('hora'); }
       if (r.pickup) { draft.pickup = true; $$('#pick button').forEach(b => b.classList.toggle('on', b.dataset.pk === '1')); $('#addr-f span').textContent = 'Dónde retira (opcional)'; got.push('retira'); }
       if (r.address) { f.address.value = r.address; got.push('dirección'); } else if (!r.pickup && !f.address.value) miss.push('dirección');
-      r.items.forEach(x => { const p = prod(x.pid); const e = draft.items.find(l => l.pid === p.id); if (e) e.qty = num(e.qty) + x.qty; else draft.items.push({ pid: p.id, name: p.name, qty: x.qty, price: p.price }); });
+      r.items.forEach(x => {
+        const p = prod(x.pid); let e = draft.items.find(l => l.pid === p.id);
+        if (e) e.qty = num(e.qty) + x.qty; else { e = { pid: p.id, name: p.name, qty: x.qty, price: p.price }; draft.items.push(e); }
+        if (x.flavors) { e.flavors = e.flavors || {}; Object.entries(x.flavors).forEach(([k, n]) => e.flavors[k] = num(e.flavors[k]) + n); }
+      });
+      if (r.items.some(x => x.flavors)) got.push('gustos de la caja');
       if (r.items.length) got.push(r.items.length + (r.items.length === 1 ? ' producto' : ' productos')); else miss.push('productos');
       if (r.notes.length) { f.notes.value = (f.notes.value ? f.notes.value + '\n' : '') + r.notes.join('\n'); got.push('notas'); }
       if (clientByName(f.client.value)) { fillFromClient(false); got.push('datos de cliente'); const k = miss.indexOf('dirección'); if (k >= 0 && f.address.value) miss.splice(k, 1); }
