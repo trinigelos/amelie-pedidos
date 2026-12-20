@@ -145,6 +145,9 @@
     const cm = new Map(); (remote.clients || []).forEach(c => cm.set(c.id, c));
     (local.clients || []).forEach(c => { const r = cm.get(c.id); if (!r || (c.updated || 0) > (r.updated || 0)) cm.set(c.id, c); });
     out.clients = Array.from(cm.values());
+    const rm = new Map(); (remote.reminders || []).forEach(r => rm.set(r.id, r));
+    (local.reminders || []).forEach(r => { const x = rm.get(r.id); if (!x || (r.updated || 0) > (x.updated || 0)) rm.set(r.id, r); });
+    out.reminders = Array.from(rm.values()).filter(r => !(r.deleted && (r.updated || 0) < cutoff));
     if ((local.catUpdated || 0) > (remote.catUpdated || 0)) { out.products = local.products; out.preps = local.preps; out.ingredients = local.ingredients; out.settings = local.settings; out.catUpdated = local.catUpdated; }
     out.done = { ...(remote.done || {}) };
     Object.entries(local.done || {}).forEach(([k, v]) => { const r = out.done[k]; if (!r || v.t > r.t) out.done[k] = v; });
@@ -263,6 +266,30 @@
   const flvText = l => { const p = l.pid && prod(l.pid); if (!p || !p.flavors || !l.flavors) return ''; const parts = p.flavors.filter(([id]) => num(l.flavors[id])).map(([id, n]) => `${l.flavors[id]} ${n}`); const miss = flvNeed(l, p) - flvSum(l); return parts.length || miss ? ` (${parts.join(', ')}${miss > 0 ? (parts.length ? ', ' : '') + miss + ' sin elegir' : ''})` : ''; };
   const flvMissing = o => o.items.reduce((a, l) => { const p = l.pid && prod(l.pid); return a + (p && p.flavors ? Math.max(0, flvNeed(l, p) - flvSum(l)) : 0); }, 0);
   const itemsText = o => o.items.map(l => `${qtyFmt(l.qty)} ${l.name}${flvText(l)}`).join(' · ');
+  /* reparte los gustos en cada caja (para armarlas), mezclando lo más parejo posible */
+  function boxSplit(l, p) {
+    const n = Math.max(1, Math.round(num(l.qty))), size = num(p.box) || 1, boxes = Array.from({ length: n }, () => ({})), tot = Array(n).fill(0);
+    (p.flavors || []).map(([id]) => [id, num((l.flavors || {})[id])]).filter(x => x[1] > 0).sort((a, b) => b[1] - a[1]).forEach(([id, c]) => {
+      for (let k = 0; k < c; k++) {
+        let best = -1;
+        for (let b = 0; b < n; b++) { if (tot[b] >= size) continue; const hb = boxes[b][id] || 0, hx = best < 0 ? 0 : boxes[best][id] || 0; if (best < 0 || hb < hx || (hb === hx && tot[b] < tot[best])) best = b; }
+        if (best < 0) best = tot.indexOf(Math.min(...tot));
+        boxes[best][id] = (boxes[best][id] || 0) + 1; tot[best]++;
+      }
+    });
+    return boxes.map((b, i) => ({ txt: (p.flavors || []).filter(([id]) => b[id]).map(([id, nm]) => `${b[id]} ${nm}`).join(', '), miss: size - tot[i] }));
+  }
+  const boxLines = (l, p) => boxSplit(l, p).map((b, i, a) => `${a.length > 1 ? `Caja ${i + 1}: ` : ''}${b.txt || 'sin gustos'}${b.miss > 0 && b.txt ? ` (+${b.miss} sin elegir)` : ''}`);
+  /* stock de medialunas y facturas de la semana (lo que hacés el lunes) */
+  const STOCK_KIND = { ml: 'medialunas', fa: 'facturas' };
+  const stockOfLine = (l, kind) => { const p = l.pid && prod(l.pid); if (!p || !num(p.mlBox)) return 0; return kind === 'fa' ? (p.scraps ? num(l.qty) : 0) : (p.scraps ? 0 : num(p.mlBox) * num(l.qty)); };
+  const stockSet = (mon, kind) => { const v = (D().done[`stock|${mon}|${kind}`] || {}).v; return v === '' || v == null || v === false ? null : num(v); };
+  const stockUsed = (mon, kind, upto) => live().filter(o => o.status !== 'cancelado' && o.date >= mon && o.date <= upto).reduce((s, o) => s + o.items.reduce((a, l) => a + stockOfLine(l, kind), 0), 0);
+  const stockLeft = (mon, kind, upto) => { const s = stockSet(mon, kind); return s == null ? null : s - stockUsed(mon, kind, upto); };
+  const lastStock = (mon, kind) => { for (let i = 1; i <= 8; i++) { const v = stockSet(addDays(mon, -7 * i), kind); if (v != null) return v; } return kind === 'ml' ? 128 : ''; };
+  /* recordatorios que escribís vos */
+  const reminders = () => (D().reminders || []).filter(r => !r.deleted);
+  const remDue = day => reminders().filter(r => r.day === day || (r.day < day && !r.done)).sort((a, b) => a.day.localeCompare(b.day) || a.created - b.created);
   const ordersOn = day => live().filter(o => o.date === day).sort((a, b) => (a.time || '99').localeCompare(b.time || '99') || a.created - b.created);
 
   /* plan de producción para un día */
@@ -277,6 +304,7 @@
           const k = p ? p.id : 'free:' + l.name;
           const m = make.get(k) || { name: p ? p.name : l.name, unit: p ? p.unit : '', qty: 0, dates: new Set() };
           m.qty += num(l.qty); m.dates.add(o.date); make.set(k, m);
+          if (p && p.flavors && p.box) (m.boxes = m.boxes || []).push({ client: o.client || 'Sin nombre', list: boxLines(l, p) });
         }
         if (!p) continue;
         for (const [pid, q] of p.parts || []) {
@@ -477,7 +505,7 @@
 
   const OLD_PREPS = ['masa-manteca', 'almibar', 'crema-pastelera', 'ddl', 'tapas-maicena', 'tapas-choco', 'tapas-brownie', 'rellenos-navidad', 'base-helado', 'masa-sablee', 'crema-limon', 'merengue', 'base-marquise', 'bizcocho-carrot', 'frosting', 'bizcocho-nuez'];
   function upgrade(d) {
-    d.products = d.products || []; d.preps = d.preps || []; d.orders = d.orders || []; d.done = d.done || {};
+    d.products = d.products || []; d.preps = d.preps || []; d.orders = d.orders || []; d.done = d.done || {}; d.reminders = d.reminders || [];
     if (!d.ingredients) { // versión 1 → 2: insumos y recetas
       const def = defaults();
       d.ingredients = def.ingredients; d.settings = def.settings;
@@ -761,7 +789,7 @@
       if (!r.phone) { const m = l.match(/(\+?\d[\d\s.\-]{7,}\d)/); if (m && m[1].replace(/\D/g, '').length >= 9) { r.phone = m[1].trim(); if (l.replace(m[1], '').trim().length < 12) used.add(i); } }
       if (!r.address && ADDR_RE.test(l)) { r.address = l.replace(/^(en|a|in|entrega en|consegna in)\s+/i, '').replace(/\s*(por favor|grazie|gracias)\.?$/i, '').trim(); used.add(i); }
       const its = findProducts(l);
-      if (its.length) { its.forEach(x => { const e = r.items.find(y => y.pid === x.pid); if (e) { e.qty += x.qty; if (x.flavors) { e.flavors = e.flavors || {}; Object.entries(x.flavors).forEach(([k, n]) => e.flavors[k] = (e.flavors[k] || 0) + n); } } else r.items.push(x); }); used.add(i); }
+      if (its.length) { its.forEach(x => { const e = !x.flavors && r.items.find(y => y.pid === x.pid && !y.flavors); if (e) { e.qty += x.qty; if (x.flavors) { e.flavors = e.flavors || {}; Object.entries(x.flavors).forEach(([k, n]) => e.flavors[k] = (e.flavors[k] || 0) + n); } } else r.items.push(x); }); used.add(i); }
     });
     // el nombre: primera línea corta sin números ni productos, o "soy …"
     if (!r.client) {
@@ -894,6 +922,12 @@
   const isAsk = pr => pr && (pr.ask || pr.id === 'almibar');
   const prepList = (day, p, keep) => Array.from(p.preps.entries()).filter(([, m]) => !keep || keep(m)).map(([id, m]) => [day, id, m]);
   const minDate = m => Array.from(m.dates).sort()[0];
+  /* si cargaste el stock del lunes, en vez de tandas te digo cuántas quedan */
+  function stockNote(m, kind) {
+    const last = Array.from(m.dates).sort().pop(); if (!last) return '';
+    const left = stockLeft(mondayOf(last), kind, last); if (left == null) return '';
+    return left < 0 ? `📦 Del stock del lunes: te faltan ${qtyFmt(-left)} ${STOCK_KIND[kind]}` : `📦 Del stock del lunes: después de esto te quedan ${qtyFmt(left)}`;
+  }
   function prepRows(day, p) { return prepRowsL(prepList(day, p)); }
   function prepRowsL(list) {
     return list.sort((a, b) => a[2].name.localeCompare(b[2].name)).map(([day, id, m, note]) => {
@@ -913,12 +947,12 @@
           const l1 = [];
           if (m.by.size > 1) l1.push(Array.from(m.by.entries()).map(([n, q]) => `${qtyFmt(q)} ${/dulce/i.test(n) ? 'con dulce de leche' : 'de manteca'}`).join(' · '));
           m.ings.forEach((q, iid) => l1.push(`${ingName(iid)}: ${ingQty(iid, q)}`));
-          l1.push(`Masa: ${tandas} ${tandas === 1 ? 'tanda' : 'tandas'} (salen ${qtyFmt(tandas * y)})`);
+          const sl = stockNote(m, 'ml'); if (sl) l1.push(sl); else l1.push(`Masa: ${tandas} ${tandas === 1 ? 'tanda' : 'tandas'} (salen ${qtyFmt(tandas * y)})`);
           out += row(id, m.qty, m.qty === 1 ? 'medialuna' : 'medialunas', '🥐 Medialunas', l1, tandas);
         }
         (m.scraps || []).forEach(sc => {
           const need = Math.ceil(sc.qty / sc.per), l2 = [`Salen de los recortes de la masa (${sc.per} por tanda)`];
-          l2.push(need > tandas ? `⚠︎ Para ${qtyFmt(sc.qty)} necesitás recortes de ${need} tandas; con las medialunas hacés ${tandas}` : `Te alcanzan los recortes de las ${tandas} tandas`);
+          const sf = stockNote(m, 'fa'); if (sf) l2.splice(0, 1, sf); else l2.push(need > tandas ? `⚠︎ Para ${qtyFmt(sc.qty)} necesitás recortes de ${need} tandas; con las medialunas hacés ${tandas}` : `Te alcanzan los recortes de las ${tandas} tandas`);
           out += row(id + ':' + sc.pid, sc.qty, sc.qty === 1 ? 'factura' : 'facturas', `🥮 ${esc(sc.name)}`, l2, 0);
         });
         return out;
@@ -944,16 +978,22 @@
       return `<p>🍯 <b>${esc(ingName(iid))} en total: ${ingQty(iid, q)}</b>${parts.length > 1 ? `<small>${parts.map(([g, n]) => `<br>· ${esc(g)} ${esc(n)}`).join('')}</small>` : parts.length ? `<small> · para ${esc(parts[0][1])}</small>` : ''}</p>`;
     }).join('')}</div>`;
   }
-  function planHTML(day, compact, noWarn, mainList) {
-    const p = planFor(day);
-    const rows = (map, kind) => Array.from(map.entries()).sort((a, b) => a[1].name.localeCompare(b[1].name)).map(([id, m]) => {
-      const k = `${day}|${kind}|${id}`, dn = isDone(k);
+  /* filas de "armar / hornear": list = [[día, id, m, nota]] */
+  function makeRowsL(list) {
+    return list.sort((a, b) => a[2].name.localeCompare(b[2].name)).map(([day, id, m, note]) => {
+      const k = `${day}|m|${id}`, dn = isDone(k);
       const fors = Array.from(m.dates).sort().filter(x => x !== day).map(dayShort);
-      const sub = fors.length ? 'para ' + fors.join(', ') : '';
+      const sub = [note, fors.length ? 'para ' + fors.join(', ') : ''].filter(Boolean).join(' · ');
+      const det = [];
+      (m.boxes || []).forEach(b => { if (b.list.length === 1) det.push(`${b.client}: ${b.list[0]}`); else { det.push(`${b.client} (${b.list.length} cajas):`); b.list.forEach(x => det.push('· ' + x)); } });
       return `<label class="pl-row${dn ? ' done' : ''}"><input type="checkbox" data-done="${esc(k)}"${dn ? ' checked' : ''}>
         <span class="pl-q">${qtyFmt(m.qty)}<small>${esc(m.qty === 1 ? sing(m.unit) : m.unit)}</small></span>
-        <span class="pl-n">${esc(m.name)}${sub ? `<small>${esc(sub)}</small>` : ''}</span></label>`;
+        <span class="pl-n">${esc(m.name)}${sub ? `<small>${esc(sub)}</small>` : ''}${det.map(d => `<small class="pl-det">${esc(d)}</small>`).join('')}</span></label>`;
     }).join('');
+  }
+  function planHTML(day, compact, noWarn, mainList) {
+    const p = planFor(day);
+    const rows = map => makeRowsL(Array.from(map.entries()).map(([id, m]) => [day, id, m]));
     const del = p.deliveries.map(o => `<div class="pl-del${o.status === 'entregado' ? ' done' : ''}" data-id="${o.id}">
         <span class="pl-dt">${esc(o.time || '—')}</span>
         <span class="pl-dn"><b>${esc(o.client)}</b>${o.address ? `<small>${o.pickup ? '🏠' : '📍'} ${esc(o.address)}${distTag(o)}</small>` : ''}<small>${esc(itemsText(o))}</small></span>
@@ -962,8 +1002,8 @@
     const empty = !(mainList ? mainList.length : p.preps.size) && !p.make.size && !p.deliveries.length;
     if (empty && !mainList) return `<p class="pl-empty">Nada para este día ✨</p>`;
     return `${true ? '' : p.warn.map(w => `<p class="alert">⚠︎ ${esc(w)}</p>`).join('')}
-      ${mainList ? (mainList.length ? `<h4>${day === todayS() ? "Preparar hoy para mañana" : "Preparar este día"}</h4><div class="pl-list">${prepRowsL(mainList)}</div>` : '') : p.preps.size ? `<h4>Preparar para lo que viene</h4><div class="pl-list">${prepRows(day, p)}</div>` : ''}
-      ${p.make.size ? `<h4>Armar / hornear</h4><div class="pl-list">${rows(p.make, 'm')}</div>` : ''}
+      ${mainList ? (mainList.length ? `<h4>${day === todayS() ? "Preparar hoy" : "Preparar este día"}</h4><div class="pl-list">${prepRowsL(mainList)}</div>` : '') : p.preps.size ? `<h4>Preparar para lo que viene</h4><div class="pl-list">${prepRows(day, p)}</div>` : ''}
+      ${p.make.size ? `<h4>Armar / hornear</h4><div class="pl-list">${rows(p.make)}</div>` : ''}
       ${p.deliveries.length && !compact ? `<h4>Entregas</h4><div class="pl-list">${del}</div>` : ''}`;
   }
   /* lo que se puede adelantar hoy: lo que toca preparar mañana */
@@ -977,21 +1017,27 @@
   function renderProd() {
     const t = todayS();
     let html = '<div class="prod">';
+    const mon = APP.week, hasStock = live().some(o => o.status !== 'cancelado' && o.date >= mon && o.date <= addDays(mon, 6) && o.items.some(l => stockOfLine(l, 'ml') || stockOfLine(l, 'fa'))) || Object.keys(STOCK_KIND).some(k => stockSet(mon, k) != null);
     for (let i = 0; i < 7; i++) {
       const day = addDays(APP.week, i);
       html += `<section class="pday${day === t ? ' today' : ''}${day < t ? ' past' : ''}">
         <h3>${dayLong(day)}${day === t ? ' <span class="tag">hoy</span>' : ''}</h3>${planHTML(day)}</section>`;
     }
     const shop = shoppingFor(APP.week, addDays(APP.week, 6));
-    const xm = { boxes: 0, by: {}, miss: 0, orders: [] };
+    const xm = { boxes: 0, by: {}, miss: 0, orders: [], P: null };
     live().filter(o => o.status !== 'cancelado' && o.date >= APP.week && o.date <= addDays(APP.week, 6)).forEach(o => o.items.forEach(l => {
       const p = l.pid && prod(l.pid); if (!p || !p.flavors) return;
-      xm.boxes += num(l.qty); Object.entries(l.flavors || {}).forEach(([id, n]) => { const k = flvName(p, id); xm.by[k] = (xm.by[k] || 0) + num(n); });
+      xm.P = p; xm.boxes += num(l.qty); Object.entries(l.flavors || {}).forEach(([id, n]) => { xm.by[id] = (xm.by[id] || 0) + num(n); });
       const m = flvNeed(l, p) - flvSum(l); if (m > 0) { xm.miss += m; xm.orders.push(o.client); }
     }));
+    const ready = id => num((D().done[`xr|${APP.week}|${id}`] || {}).v);
+    const rTot = Object.keys(xm.by).reduce((s, id) => s + Math.min(ready(id), xm.by[id]), 0), nTot = Object.values(xm.by).reduce((s, n) => s + n, 0);
     if (xm.boxes) html = html.replace('<div class="prod">', `<section class="box xmas-sum"><h3>🎄 Cajas de Navidad de esta semana: ${qtyFmt(xm.boxes)}</h3>
-      <div class="xs-g">${Object.entries(xm.by).sort((a, b) => b[1] - a[1]).map(([k, n]) => `<span><b>${n}</b> ${esc(k)}</span>`).join('')}</div>
+      <p class="xs-sub">Tocá ＋ a medida que tenés alfajores listos de cada gusto · <b>${rTot} de ${nTot}</b> listos</p>
+      <div class="xs-r">${Object.entries(xm.by).sort((a, b) => b[1] - a[1]).map(([id, n]) => { const r = ready(id); return `<div class="xs-i${r >= n ? ' ok' : ''}"><span class="xs-n">${esc(flvName(xm.P, id))}</span><span class="xs-c"><b>${r}</b>/${n}</span>
+        <span class="flv-s"><button type="button" data-xr="-|${APP.week}|${id}|${n}" aria-label="menos">−</button><button type="button" data-xr="+|${APP.week}|${id}|${n}" aria-label="uno más listo">＋</button></span></div>`; }).join('')}</div>
       ${xm.miss ? `<p class="alert">⚠︎ Faltan elegir ${xm.miss} gustos (${Array.from(new Set(xm.orders)).map(esc).join(', ')})</p>` : ''}</section><div class="prod">`);
+    if (hasStock) html = html.replace('<div class="prod">', `<section class="box stock-box">${stockHTML(mon, mon < todayS() ? (todayS() > addDays(mon, 6) ? addDays(mon, 6) : todayS()) : addDays(mon, -1), true)}</section><div class="prod">`);
     html += `</div>
       <h3 class="sec-t">🛒 Insumos para esta semana</h3>
       ${shop.length ? `<div class="ptable shop">${shop.map(x => `<div class="pt-r"><span class="pt-n">${esc(x.ing.name)}</span><span>${qtyFmt(Math.round(x.q * 1000) / 1000)} ${esc(x.ing.unit)}</span><span>${money(x.q * num(x.ing.price))}</span></div>`).join('')}</div>` : '<p class="pl-empty">Todavía no hay recetas para preparar esta semana.</p>'}
@@ -999,12 +1045,23 @@
     $('#view').innerHTML = html;
   }
 
-  /* ----- hoy / mañana ----- */
-  function dayBrief(day, isToday) {
+  /* ----- hoy ----- */
+  /* lo que quedó sin tachar de días anteriores (y todavía sirve): se queda en su día */
+  function overdue(day, back = 7) {
+    const out = [];
+    for (let i = back; i >= 1; i--) {
+      const d = addDays(day, -i), pp = planFor(d), still = m => Array.from(m.dates).some(x => x >= day);
+      const preps = Array.from(pp.preps.entries()).filter(([id, m]) => !isDone(`${d}|p|${id}`) && still(m)).map(([id, m]) => [d, id, m]);
+      const makes = Array.from(pp.make.entries()).filter(([id, m]) => !isDone(`${d}|m|${id}`) && still(m)).map(([id, m]) => [d, id, m]);
+      // medialunas + facturas comparten fila: si una quedó tachada y la otra no, igual muestro el bloque
+      const mlOpen = pp.preps.get('medialunas'); if (mlOpen && still(mlOpen) && !preps.some(x => x[1] === 'medialunas') && (mlOpen.scraps || []).some(sc => !isDone(`${d}|p|medialunas:${sc.pid}`))) preps.push([d, 'medialunas', mlOpen]);
+      if (preps.length || makes.length) out.push({ d, preps, makes });
+    }
+    return out;
+  }
+  function dayBrief(day) {
     const p = planFor(day);
     const dl = p.deliveries;
-    const pending = arr => arr.filter(([id]) => !isDone(`${day}|${arr === mk ? 'm' : 'p'}|${id}`));
-    const mk = Array.from(p.make.entries()), pr = Array.from(p.preps.entries());
     const alerts = [];
     dl.forEach(o => {
       const t = totals(o);
@@ -1012,38 +1069,70 @@
       if (!o.pickup && !o.address) alerts.push(`${o.client}: falta el domicilio`);
       const fm = flvMissing(o); if (fm && o.status !== 'entregado') alerts.push(`${o.client}: faltan elegir ${fm} gustos de la Caja de Navidad`);
     });
-    // cosas que debían estar hechas antes y siguen sin tachar
-    const tm = addDays(day, 1);
-    const main = prepList(day, p, m => !isToday || minDate(m) <= tm), later = isToday ? prepList(day, p, m => minDate(m) > tm).concat(prepList(tm, planFor(tm))) : [];
-    if (isToday) for (let i = 1; i <= 3; i++) {
-      const d = addDays(day, -i), pp = planFor(d);
-      pp.preps.forEach((m, id) => { if (!isDone(`${d}|p|${id}`) && Array.from(m.dates).some(x => x >= day)) (minDate(m) <= tm ? main : later).push([d, id, m, 'quedó del ' + dayShort(d)]); });
-      pp.make.forEach((m, id) => { if (!isDone(`${d}|m|${id}`) && Array.from(m.dates).some(x => x >= day)) alerts.push(`Quedó pendiente del ${dayShort(d)}: ${m.name}`); });
-    }
-    const left = pending(mk).length + main.filter(([d, id]) => !isDone(`${d}|p|${id}`)).length + dl.filter(o => o.status !== 'entregado').length;
-    const html = planHTML(day, false, true, main) + (isToday ? aheadHTML(later, day) : '');
-    return { p, dl, alerts, left, html: html.trim() ? html : '<p class="pl-empty">Nada para este día ✨</p>' };
+    const main = prepList(day, p);
+    const old = overdue(day);
+    const rem = remDue(day);
+    const left = Array.from(p.make.keys()).filter(id => !isDone(`${day}|m|${id}`)).length + main.filter(([d, id]) => !isDone(`${d}|p|${id}`)).length + dl.filter(o => o.status !== 'entregado').length + rem.filter(r => !r.done).length;
+    const oldN = old.reduce((s, x) => s + x.preps.length + x.makes.length, 0);
+    const html = planHTML(day, false, true, main);
+    return { p, dl, alerts, left, old, oldN, rem, html: html.trim() ? html : '' };
+  }
+  function remHTML(day) {
+    const due = remDue(day), next = reminders().filter(r => r.day > day && !r.done).sort((a, b) => a.day.localeCompare(b.day));
+    return `<div class="rem">
+      <h4>📝 Recordatorios</h4>
+      ${due.length ? `<div class="pl-list">${due.map(r => `<label class="pl-row rem-r${r.done ? ' done' : ''}"><input type="checkbox" data-rem="${r.id}"${r.done ? ' checked' : ''}>
+        <span class="pl-n">${esc(r.text)}${r.day < day ? `<small>del ${esc(dayShort(r.day))}</small>` : ''}</span><button type="button" class="rem-x" data-rem-del="${r.id}" aria-label="Borrar">✕</button></label>`).join('')}</div>` : ''}
+      <form class="rem-f" id="rem-f" autocomplete="off"><input name="text" placeholder="Escribí un recordatorio…" maxlength="300"><input name="day" type="date" value="${day}" aria-label="Para qué día"><button class="btn sm primary">Agregar</button></form>
+      ${next.length ? `<p class="rem-next">Próximos: ${next.map(r => `<span>${esc(dayShort(r.day))} · ${esc(r.text)} <button type="button" class="rem-x" data-rem-del="${r.id}" aria-label="Borrar">✕</button></span>`).join('')}</p>` : ''}
+    </div>`;
+  }
+  function stockHTML(mon, upto, editable) {
+    const rows = Object.keys(STOCK_KIND).map(kind => {
+      const s = stockSet(mon, kind), end = addDays(mon, 6);
+      const used = stockUsed(mon, kind, end), leftNow = s == null ? null : s - stockUsed(mon, kind, upto), leftEnd = s == null ? null : s - used;
+      const input = editable ? `<input type="number" inputmode="numeric" min="0" data-stock="${mon}|${kind}" value="${s == null ? '' : s}" placeholder="${lastStock(mon, kind)}">` : `<b>${s == null ? '—' : qtyFmt(s)}</b>`;
+      const info = s == null ? `<small>${editable ? 'Poné cuántas hiciste el lunes' : 'Sin cargar'} · pedidas esta semana: ${qtyFmt(used)}</small>`
+        : `<small>${upto >= mon && upto < end ? `Después de hoy quedan <b>${qtyFmt(leftNow)}</b> · ` : ''}Pedidas en la semana: ${qtyFmt(used)} · al domingo ${leftEnd < 0 ? `<b class="neg">te faltan ${qtyFmt(-leftEnd)}</b>` : `te quedan <b>${qtyFmt(leftEnd)}</b>`}</small>`;
+      return `<div class="st-r"><span class="st-k">${kind === 'ml' ? '🥐' : '🥮'} ${STOCK_KIND[kind][0].toUpperCase() + STOCK_KIND[kind].slice(1)}</span>${input}${info}</div>`;
+    }).join('');
+    return `<div class="stock"><h4>📦 Stock de la semana (lo que hiciste el lunes)</h4>${rows}</div>`;
   }
   function briefText(day) {
-    const p = planFor(day), lines = [`amélie · ${dayLong(day)}`];
+    const x = dayBrief(day), p = x.p, lines = [`amélie · ${dayLong(day)}`];
+    if (x.rem.filter(r => !r.done).length) { lines.push('', 'RECORDATORIOS'); x.rem.filter(r => !r.done).forEach(r => lines.push(`• ${r.text}${r.day < day ? ' (del ' + dayShort(r.day) + ')' : ''}`)); }
+    if (x.alerts.length) { lines.push('', 'ATENCIÓN'); x.alerts.forEach(a => lines.push('• ' + a)); }
     if (p.deliveries.length) { lines.push('', 'ENTREGAS'); p.deliveries.forEach(o => lines.push(`• ${o.time || '--:--'} ${o.client}${o.address ? ' — ' + o.address : o.pickup ? ' — retira' : ''}: ${itemsText(o)}`)); }
-    if (p.make.size) { lines.push('', 'ARMAR / HORNEAR'); p.make.forEach(m => lines.push(`• ${qtyFmt(m.qty)} ${m.name}`)); }
-    if (p.preps.size) { lines.push('', 'PREPARAR'); p.preps.forEach(m => { const pr = prep(m.pid); if (isAsk(pr)) return lines.push(`• ¿Tenés ${pr.name.toLowerCase()}?`); const b = batchText(m); lines.push(`• ${qtyFmt(m.qty)} ${m.unit} ${m.name}${b ? ' (' + b + ')' : ''}`); (m.scraps || []).forEach(sc => lines.push(`  ＋ ${qtyFmt(sc.qty)} ${sc.name.toLowerCase()} (recortes)`)); (m.pid === "medialunas") && m.ings && m.ings.forEach((q, iid) => lines.push(`  ${ingName(iid)}: ${ingQty(iid, q)}`)); }); }
+    const mk = m => { lines.push(`• ${qtyFmt(m.qty)} ${m.name}`); (m.boxes || []).forEach(b => b.list.forEach(t => lines.push(`  ${b.client}: ${t}`))); };
+    if (p.make.size) { lines.push('', 'ARMAR / HORNEAR'); p.make.forEach(mk); }
+    const pr = (m, d) => { const pp = prep(m.pid); if (isAsk(pp)) return lines.push(`• ¿Tenés ${pp.name.toLowerCase()}?`); const b = batchText(m); if (m.qty) lines.push(`• ${qtyFmt(m.qty)} ${m.unit} ${m.name}${b && !stockNote(m, 'ml') ? ' (' + b + ')' : ''}${d ? ' — quedó del ' + dayShort(d) : ''}`); (m.scraps || []).forEach(sc => lines.push(`  ${m.qty ? '＋ ' : '• '}${qtyFmt(sc.qty)} ${sc.name.toLowerCase()}`)); };
+    if (p.preps.size) { lines.push('', 'PREPARAR HOY'); p.preps.forEach(m => pr(m)); }
+    if (x.old.length) { lines.push('', 'QUEDÓ DE DÍAS ANTERIORES'); x.old.forEach(o => { o.preps.forEach(([d, , m]) => pr(m, d)); o.makes.forEach(([d, , m]) => lines.push(`• ${qtyFmt(m.qty)} ${m.name} — quedó del ${dayShort(d)}`)); }); }
+    const mon = mondayOf(day), st = Object.keys(STOCK_KIND).filter(k => stockSet(mon, k) != null);
+    if (st.length) { lines.push('', 'STOCK'); st.forEach(k => lines.push(`• ${STOCK_KIND[k]}: después de hoy quedan ${qtyFmt(stockLeft(mon, k, day))}, al domingo ${qtyFmt(stockLeft(mon, k, addDays(mon, 6)))}`)); }
+    if (lines.length === 1) lines.push('', 'Nada para hoy ✨');
     return lines.join('\n');
   }
   function renderToday() {
-    const t = todayS(), tm = addDays(t, 1);
-    const a = dayBrief(t, true), b = dayBrief(tm, false);
-    const block = (day, x, title) => `
-      <section class="brief${day === t ? ' today' : ''}">
-        <div class="br-h"><div><span class="br-k">${title}</span><h2>${dayLong(day)}</h2></div>
+    const t = todayS(), x = dayBrief(t), mon = mondayOf(t);
+    const showStock = live().some(o => o.status !== 'cancelado' && o.date >= mon && o.date <= addDays(mon, 6) && o.items.some(l => stockOfLine(l, 'ml') || stockOfLine(l, 'fa'))) || Object.keys(STOCK_KIND).some(k => stockSet(mon, k) != null);
+    $('#view').innerHTML = `<div class="briefs one">
+      <section class="brief today">
+        <div class="br-h"><div><span class="br-k">Hoy</span><h2>${dayLong(t)}</h2></div>
           <div class="br-stats"><span><b>${x.dl.length}</b> ${x.dl.length === 1 ? 'entrega' : 'entregas'}</span><span><b>${x.left}</b> pendientes</span></div></div>
         ${x.alerts.length ? `<div class="alerts">${x.alerts.map(s => `<p class="alert">⚠︎ ${esc(s)}</p>`).join('')}</div>` : ''}
-        ${x.html}
-        <div class="br-f"><button class="btn sm" data-share="${day}">Compartir resumen</button><button class="btn sm" data-goto-day="${day}">Ver en la semana</button></div>
-      </section>`;
-    $('#view').innerHTML = `<div class="briefs">${block(t, a, 'Hoy')}${block(tm, b, 'Mañana')}</div>
-      <p class="hint">Tachá lo que vas haciendo. Lo que te quede sin tachar te aparece como pendiente al día siguiente.</p>`;
+        ${remHTML(t)}
+        ${x.html || '<p class="pl-empty">Nada para preparar ni entregar hoy ✨</p>'}
+        ${showStock ? stockHTML(mon, t, true) : ''}
+        <div class="br-f"><button class="btn sm" data-share="${t}">Compartir resumen</button><button class="btn sm" data-goto-day="${t}">Ver en la semana</button></div>
+      </section>
+      ${x.old.length ? `<section class="brief late">
+        <div class="br-h"><div><span class="br-k">Quedó sin tachar</span><h2>De días anteriores</h2></div><div class="br-stats"><span><b>${x.oldN}</b> pendientes</span></div></div>
+        ${x.old.map(o => `<h4>${esc(dayLong(o.d))}</h4><div class="pl-list">${prepRowsL(o.preps)}${makeRowsL(o.makes)}</div>`).join('')}
+        <p class="hint left">Si ya lo hiciste, tachalo y desaparece. Se queda en su día para que no se mezcle con lo de hoy.</p>
+      </section>` : ''}
+    </div>
+    <p class="hint">Tachá lo que vas haciendo. Lo que te quede sin tachar te aparece aparte, en su día.</p>`;
   }
 
   /* ----- números ----- */
@@ -1063,6 +1152,7 @@
         if (p && (productCost(p) === 0 || missing(p).length)) noCost.add(p.name);
       }
     }
+    const oldDebt = live().filter(o => o.status !== 'cancelado' && o.date < from && totals(o).due > 0.001).sort((a, b) => a.date.localeCompare(b.date));
     const margin = s.t ? Math.round(s.p / s.t * 100) : 0;
     const list = Array.from(byP.values()).sort((a, b) => b.rev - a.rev);
     const max = Math.max(1, ...list.map(x => x.rev));
@@ -1073,9 +1163,10 @@
         <div class="tile"><span>Costos</span><b>${money(s.c)}</b></div>
         <div class="tile good"><span>Ganancia</span><b>${money(s.p)}</b><small>margen ${margin}%</small></div>
         <div class="tile"><span>Cobrado</span><b>${money(s.paid)}</b></div>
-        <div class="tile warn"><span>A cobrar</span><b>${money(s.d)}</b></div>
+        <button type="button" class="tile warn${APP.payOpen === 'debe' ? ' on' : ''}" data-paylist="debe"><span>A cobrar ▾</span><b>${money(s.d)}</b>${oldDebt.length ? `<small>+ ${money(oldDebt.reduce((a, o) => a + totals(o).due, 0))} de antes</small>` : ''}</button>
       </div>
-      ${Object.keys(byPay).length ? `<div class="paysum">${Object.entries(byPay).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<span>${k === 'sin' ? 'Sin indicar' : PAY[k]} <b>${money(v)}</b></span>`).join('')}</div>` : ''}
+      ${Object.keys(byPay).length ? `<div class="paysum">${Object.entries(byPay).sort((a, b) => b[1] - a[1]).map(([k, v]) => `<button type="button" class="${APP.payOpen === k ? 'on' : ''}" data-paylist="${k}">${k === 'sin' ? 'Sin indicar' : PAY[k]} <b>${money(v)}</b> ▾</button>`).join('')}</div>` : ''}
+      ${payListHTML(os, oldDebt)}
       ${noCost.size ? `<p class="note">⚠︎ Costo incompleto (falta alguna receta): ${Array.from(noCost).map(esc).join(', ')}. La ganancia va a dar más alta de lo real hasta que cargues esas recetas en <a href="#" data-goto="rec">Recetas</a>.</p>` : ''}
       <h3 class="sec-t">Por producto</h3>
       ${list.length ? `<div class="ptable">
@@ -1084,6 +1175,20 @@
           <span class="pt-n">${esc(x.name)}<i class="bar"><i style="width:${(x.rev / max * 100).toFixed(1)}%"></i></i></span>
           <span>${qtyFmt(x.q)}</span><span>${money(x.rev)}</span><span>${money(x.rev - x.cost)}</span></div>`).join('')}
       </div>` : '<p class="pl-empty">Todavía no hay pedidos en este período.</p>'}`;
+  }
+
+  /* lista de quién pagó con cada medio, o quién debe */
+  function payListHTML(os, oldDebt) {
+    const k = APP.payOpen; if (!k) return '';
+    const row = (o, v, extra) => `<button type="button" class="pay-r" data-oid="${o.id}"><span class="pay-d">${esc(dayShort(o.date))}</span><span class="pay-n">${esc(o.client || 'Sin nombre')}<small>${esc(itemsText(o))}</small></span><span class="pay-v">${money(v)}${extra ? `<small>${extra}</small>` : ''}</span></button>`;
+    if (k === 'debe') {
+      const due = os.filter(o => totals(o).due > 0.001).sort((a, b) => a.date.localeCompare(b.date));
+      const st = o => { const x = totals(o); return [x.paid > 0 ? 'pagó ' + money(x.paid) : '', o.status === 'entregado' ? 'ya entregado' : o.date < todayS() ? 'ya pasó' : ''].filter(Boolean).join(' · '); };
+      return `<div class="paylist"><h4>Deben · este período</h4>${due.length ? due.map(o => row(o, totals(o).due, st(o))).join('') : '<p class="pl-empty">Nadie debe nada en este período ✨</p>'}
+        ${oldDebt.length ? `<h4>Deben · de antes</h4>${oldDebt.map(o => row(o, totals(o).due, st(o))).join('')}` : ''}</div>`;
+    }
+    const list = os.filter(o => totals(o).paid > 0 && (o.payMethod || 'sin') === k).sort((a, b) => a.date.localeCompare(b.date));
+    return `<div class="paylist"><h4>${k === 'sin' ? 'Pagaron sin indicar cómo' : 'Pagaron con ' + PAY[k].replace(/^\S+ /, '')}</h4>${list.map(o => { const x = totals(o); return row(o, x.paid, x.due > 0.001 ? 'seña · debe ' + money(x.due) : ''); }).join('')}</div>`;
   }
 
   /* ----- ajustes ----- */
@@ -1226,7 +1331,7 @@
       if (r.pickup) { draft.pickup = true; $$('#pick button').forEach(b => b.classList.toggle('on', b.dataset.pk === '1')); $('#addr-f span').textContent = 'Dónde retira (opcional)'; got.push('retira'); }
       if (r.address) { f.address.value = r.address; got.push('dirección'); } else if (!r.pickup && !f.address.value) miss.push('dirección');
       r.items.forEach(x => {
-        const p = prod(x.pid); let e = draft.items.find(l => l.pid === p.id);
+        const p = prod(x.pid); let e = !x.flavors && draft.items.find(l => l.pid === p.id);
         if (e) e.qty = num(e.qty) + x.qty; else { e = { pid: p.id, name: p.name, qty: x.qty, price: p.price }; draft.items.push(e); }
         if (x.flavors) { e.flavors = e.flavors || {}; Object.entries(x.flavors).forEach(([k, n]) => e.flavors[k] = num(e.flavors[k]) + n); }
       });
@@ -1317,6 +1422,7 @@
         ${got ? '<button type="button" class="mini ghostb" data-fl-clear>Vaciar</button>' : ''}</div>
       <div class="flv-g">${p.flavors.map(([id, name]) => `<div class="flv-c${fl[id] ? ' on' : ''}"><span>${esc(name)}</span>
         <div class="flv-s"><button type="button" data-fl="-${id}" aria-label="menos">−</button><b>${fl[id] || 0}</b><button type="button" data-fl="+${id}" aria-label="más">＋</button></div></div>`).join('')}</div>
+      ${num(l.qty) >= 2 && got ? `<div class="flv-boxes"><b>Cómo armar cada caja</b>${boxLines(l, p).map(x => `<span>${esc(x)}</span>`).join('')}</div>` : ''}
     </div>`;
   }
   /* desglose de costos: de dónde sale cada número */
@@ -1785,6 +1891,8 @@
     const pl = t.closest('[data-plan]'); if (pl) return openDayPlan(pl.dataset.plan);
     const dv = t.closest('[data-deliver]'); if (dv) return toggleDeliver(dv.dataset.deliver);
     const dl = t.closest('.pl-del'); if (dl && !t.closest('button')) return openOrder(dl.dataset.id);
+    const plb = t.closest('[data-paylist]'); if (plb) { APP.payOpen = APP.payOpen === plb.dataset.paylist ? '' : plb.dataset.paylist; return renderView(); }
+    const por = t.closest('.pay-r'); if (por) return openOrder(por.dataset.oid);
     const nm = t.closest('#num-mode [data-m]'); if (nm) { APP.numMode = nm.dataset.m; return renderView(); }
     const gt = t.closest('[data-goto]'); if (gt) { e.preventDefault(); return setView(gt.dataset.goto); }
     const pr = t.closest('[data-prod]'); if (pr) return openProduct(pr.dataset.prod);
@@ -1795,6 +1903,8 @@
     if (t.closest('[data-newrecipe]')) return openRecipe(null);
     const ie = t.closest('[data-ingedit]'); if (ie) return openIngredient(ie.dataset.ingedit);
     if (t.closest('[data-newing]')) return openIngredient(null);
+    const rd = t.closest('[data-rem-del]'); if (rd) { e.preventDefault(); const r = reminders().find(x => x.id === rd.dataset.remDel); if (r) { r.deleted = true; r.updated = now(); changed(); renderView(); toast('Recordatorio borrado', () => { r.deleted = false; r.updated = now(); changed(); renderView(); }); } return; }
+    const xr = t.closest('[data-xr]'); if (xr) { const [sg, wk, fid, max] = xr.dataset.xr.split('|'), k = `xr|${wk}|${fid}`, cur = num((D().done[k] || {}).v); const v = Math.max(0, Math.min(num(max), cur + (sg === '+' ? 1 : -1))); if (v !== cur) { setDone(k, v); renderView(); } return; }
     const sh = t.closest('[data-share]'); if (sh) return shareBrief(sh.dataset.share);
     const gd = t.closest('[data-goto-day]'); if (gd) { APP.week = mondayOf(gd.dataset.gotoDay); return setView('week'); }
     const act = t.closest('[data-act]');
@@ -1808,9 +1918,18 @@
       if (a === 'lock') { forgetKey(); lock(); }
     }
   });
+  view.addEventListener('submit', e => {
+    if (e.target.id !== 'rem-f') return; e.preventDefault();
+    const f = e.target, text = f.text.value.trim(); if (!text) { f.text.focus(); return; }
+    D().reminders = D().reminders || [];
+    D().reminders.push({ id: 'r-' + uid(), day: f.day.value || todayS(), text, done: false, created: now(), updated: now() });
+    changed(); renderView(); toast(f.day.value && f.day.value !== todayS() ? 'Te lo recuerdo el ' + dayShort(f.day.value) : 'Recordatorio agregado');
+  });
   view.addEventListener('change', e => {
     if (e.target.id === 'imp' && e.target.files[0]) importData(e.target.files[0]);
     if (e.target.dataset.done) { setDone(e.target.dataset.done, e.target.checked); e.target.closest('.pl-row').classList.toggle('done', e.target.checked); if (APP.view === 'hoy') renderView(); }
+    if (e.target.dataset.rem) { const r = reminders().find(x => x.id === e.target.dataset.rem); if (r) { r.done = e.target.checked; r.updated = now(); changed(); renderView(); } }
+    if (e.target.dataset.stock) { const [mon, kind] = e.target.dataset.stock.split('|'), v = e.target.value.trim(); setDone(`stock|${mon}|${kind}`, v === '' ? '' : Math.max(0, Math.round(num(v)))); renderView(); }
     if (e.target.dataset.ing) { const i = ing(e.target.dataset.ing); if (i) { i.price = num(e.target.value); D().catUpdated = now(); changed(); renderView(); toast(`${i.name}: ${money(i.price)} / ${i.unit}`); } }
     if (e.target.dataset.setting) { D().settings[e.target.dataset.setting] = num(e.target.value) / 100; D().catUpdated = now(); changed(); renderView(); toast('Cálculo actualizado'); }
   });

@@ -440,3 +440,59 @@ html[data-theme=dark]{color-scheme:dark;
   --sombra:0 1px 2px rgba(0,0,0,.35),0 4px 14px rgba(0,0,0,.3)}
 html[data-theme=dark] img{opacity:.92}
 .theme-btn{font-size:16px}
+
+/* hoy: un solo día + lo atrasado aparte */
+.briefs.one{grid-template-columns:1fr}
+@media (min-width:760px){ .briefs.one{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr)} }
+.brief.late{border-color:var(--ambar-c);background:var(--apagado)}
+.brief.late .br-k{color:var(--ambar)}
+/* recordatorios */
+.rem{margin:6px 0 4px}
+.rem .pl-list{margin-bottom:8px}
+.rem-r .pl-n{flex:1}
+.rem-x{border:0;background:none;color:var(--gris);font-size:15px;padding:4px 6px;border-radius:8px;flex:none}
+.rem-x:hover{background:var(--err-c);color:var(--err)}
+.rem-f{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:6px;align-items:center}
+.rem-f input[type=date]{width:auto;padding:9px 8px;font-size:14px}
+@media (max-width:480px){ .rem-f{grid-template-columns:minmax(0,1fr) auto} .rem-f input[name=text]{grid-column:1/-1} }
+.rem-next{font-size:13px;color:var(--tinta-2);margin:8px 0 0;display:flex;flex-wrap:wrap;gap:6px}
+.rem-next span{background:var(--suave);border:1px solid var(--linea-2);border-radius:99px;padding:3px 4px 3px 10px;display:inline-flex;align-items:center;gap:2px}
+.rem-next .rem-x{font-size:12px;padding:2px 5px}
+/* stock de la semana */
+.stock{margin-top:12px}
+.stock-box{margin-bottom:10px}
+.stock-box .stock{margin-top:0}
+.stock-box h4{margin-top:0}
+.st-r{display:grid;grid-template-columns:auto 96px;gap:4px 10px;align-items:center;padding:8px 0;border-bottom:1px solid var(--linea-2)}
+.st-r:last-child{border-bottom:0}
+.st-k{font-weight:600}
+.st-r input{padding:8px 10px;text-align:center;font:700 17px var(--f-d)}
+.st-r small{grid-column:1/-1;color:var(--tinta-2);font-size:13px}
+.st-r .neg{color:var(--err)}
+/* cajas de navidad: listos por gusto */
+.xs-sub{margin:0 0 8px;font-size:13.5px;opacity:.9}
+.xs-r{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px}
+.xs-i{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:2px 8px;background:rgba(255,255,255,.12);border-radius:12px;padding:7px 9px}
+.xs-i.ok{background:rgba(255,255,255,.3)}
+.xs-n{font-size:13.5px;line-height:1.2}
+.xs-c{font-size:13px;text-align:right}
+.xs-c b{font:800 17px var(--f-d)}
+.xs-i .flv-s{grid-column:1/-1;display:flex;gap:6px}
+.xs-i .flv-s button{flex:1;border:0;border-radius:8px;background:rgba(255,255,255,.18);color:#fff;font-size:18px;font-weight:700;padding:3px 0}
+.xs-i.ok .xs-n::after{content:' ✓'}
+.flv-boxes{display:grid;gap:2px;margin-top:8px;font-size:13px;color:var(--tinta-2);background:var(--suave);border-radius:10px;padding:8px 10px}
+.flv-boxes b{color:var(--tinta);font-size:12px;letter-spacing:.08em;text-transform:uppercase}
+/* números: quién pagó con qué y quién debe */
+button.tile{border:0;text-align:left;font:inherit;color:inherit;cursor:pointer}
+button.tile.on{outline:2px solid var(--ambar)}
+.paysum button{border:0;background:var(--papel);border-radius:99px;padding:6px 12px;font-size:13.5px;box-shadow:var(--sombra);color:var(--tinta)}
+.paysum button.on{background:var(--borgona);color:#fff}
+.paylist{background:var(--papel);border-radius:var(--r);box-shadow:var(--sombra);padding:6px 12px 10px;margin-top:10px}
+.paylist h4{font-size:12px;letter-spacing:.12em;text-transform:uppercase;color:var(--rosa);margin:10px 0 4px}
+.pay-r{display:grid;grid-template-columns:62px minmax(0,1fr) auto;gap:8px;align-items:center;width:100%;border:0;border-bottom:1px solid var(--linea-2);background:none;text-align:left;padding:8px 2px;color:var(--tinta);font:inherit}
+.pay-r:last-child{border-bottom:0}
+.pay-d{font-size:13px;color:var(--gris)}
+.pay-n{font-weight:600;min-width:0}
+.pay-n small{display:block;font-weight:400;font-size:12.5px;color:var(--tinta-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pay-v{font:800 16px var(--f-d);text-align:right}
+.pay-v small{display:block;font:400 11.5px var(--f-b);color:var(--ambar)}
