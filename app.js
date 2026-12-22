@@ -1030,12 +1030,15 @@
       xm.P = p; xm.boxes += num(l.qty); Object.entries(l.flavors || {}).forEach(([id, n]) => { xm.by[id] = (xm.by[id] || 0) + num(n); });
       const m = flvNeed(l, p) - flvSum(l); if (m > 0) { xm.miss += m; xm.orders.push(o.client); }
     }));
-    const ready = id => num((D().done[`xr|${APP.week}|${id}`] || {}).v);
+    // lo que ya se entregó se descuenta de los alfajores listos
+    const used = {};
+    live().filter(o => o.status === 'entregado' && o.date >= APP.week && o.date <= addDays(APP.week, 6)).forEach(o => o.items.forEach(l => { const p = l.pid && prod(l.pid); if (p && p.flavors) Object.entries(l.flavors || {}).forEach(([id, n]) => { used[id] = (used[id] || 0) + num(n); }); }));
+    const ready = id => Math.max(0, num((D().done[`xr|${APP.week}|${id}`] || {}).v) - (used[id] || 0));
     const rTot = Object.keys(xm.by).reduce((s, id) => s + Math.min(ready(id), xm.by[id]), 0), nTot = Object.values(xm.by).reduce((s, n) => s + n, 0);
     if (xm.boxes) html = html.replace('<div class="prod">', `<section class="box xmas-sum"><h3>🎄 Cajas de Navidad de esta semana: ${qtyFmt(xm.boxes)}</h3>
       <p class="xs-sub">Tocá ＋ a medida que tenés alfajores listos de cada gusto · <b>${rTot} de ${nTot}</b> listos</p>
       <div class="xs-r">${Object.entries(xm.by).sort((a, b) => b[1] - a[1]).map(([id, n]) => { const r = ready(id); return `<div class="xs-i${r >= n ? ' ok' : ''}"><span class="xs-n">${esc(flvName(xm.P, id))}</span><span class="xs-c"><b>${r}</b>/${n}</span>
-        <span class="flv-s"><button type="button" data-xr="-|${APP.week}|${id}|${n}" aria-label="menos">−</button><button type="button" data-xr="+|${APP.week}|${id}|${n}" aria-label="uno más listo">＋</button></span></div>`; }).join('')}</div>
+        <span class="flv-s"><button type="button" data-xr="-|${APP.week}|${id}|${n}|${used[id] || 0}" aria-label="menos">−</button><button type="button" data-xr="+|${APP.week}|${id}|${n}|${used[id] || 0}" aria-label="uno más listo">＋</button></span></div>`; }).join('')}</div>
       ${xm.miss ? `<p class="alert">⚠︎ Faltan elegir ${xm.miss} gustos (${Array.from(new Set(xm.orders)).map(esc).join(', ')})</p>` : ''}</section><div class="prod">`);
     if (hasStock) html = html.replace('<div class="prod">', `<section class="box stock-box">${stockHTML(mon, mon < todayS() ? (todayS() > addDays(mon, 6) ? addDays(mon, 6) : todayS()) : addDays(mon, -1), true)}</section><div class="prod">`);
     html += `</div>
@@ -1904,7 +1907,7 @@
     const ie = t.closest('[data-ingedit]'); if (ie) return openIngredient(ie.dataset.ingedit);
     if (t.closest('[data-newing]')) return openIngredient(null);
     const rd = t.closest('[data-rem-del]'); if (rd) { e.preventDefault(); const r = reminders().find(x => x.id === rd.dataset.remDel); if (r) { r.deleted = true; r.updated = now(); changed(); renderView(); toast('Recordatorio borrado', () => { r.deleted = false; r.updated = now(); changed(); renderView(); }); } return; }
-    const xr = t.closest('[data-xr]'); if (xr) { const [sg, wk, fid, max] = xr.dataset.xr.split('|'), k = `xr|${wk}|${fid}`, cur = num((D().done[k] || {}).v); const v = Math.max(0, Math.min(num(max), cur + (sg === '+' ? 1 : -1))); if (v !== cur) { setDone(k, v); renderView(); } return; }
+    const xr = t.closest('[data-xr]'); if (xr) { const [sg, wk, fid, max, us] = xr.dataset.xr.split('|'), k = `xr|${wk}|${fid}`, cur = num((D().done[k] || {}).v), u = num(us), av = Math.max(0, cur - u); const v = u + Math.max(0, Math.min(num(max), av + (sg === '+' ? 1 : -1))); if (v !== cur) { setDone(k, v); renderView(); } return; }
     const sh = t.closest('[data-share]'); if (sh) return shareBrief(sh.dataset.share);
     const gd = t.closest('[data-goto-day]'); if (gd) { APP.week = mondayOf(gd.dataset.gotoDay); return setView('week'); }
     const act = t.closest('[data-act]');
