@@ -296,7 +296,7 @@
   function planFor(day) {
     const preps = new Map(), make = new Map(), scraps = [], direct = new Map(), directBy = new Map(), lineSeen = new Set();
     for (const o of live()) {
-      if (o.status === 'cancelado' || o.status === 'entregado' && o.date < day) continue;
+      if (['cancelado', 'entregado', 'listo'].includes(o.status)) continue; // lo listo o entregado ya no se produce
       for (const l of o.items) {
         const p = l.pid && prod(l.pid);
         const lead = p ? num(p.lead) : 0;
@@ -1025,14 +1025,14 @@
     }
     const shop = shoppingFor(APP.week, addDays(APP.week, 6));
     const xm = { boxes: 0, by: {}, miss: 0, orders: [], P: null };
-    live().filter(o => o.status !== 'cancelado' && o.status !== 'entregado' && o.date >= APP.week && o.date <= addDays(APP.week, 6)).forEach(o => o.items.forEach(l => {
+    live().filter(o => !['cancelado', 'entregado', 'listo'].includes(o.status) && o.date >= APP.week && o.date <= addDays(APP.week, 6)).forEach(o => o.items.forEach(l => {
       const p = l.pid && prod(l.pid); if (!p || !p.flavors) return;
       xm.P = p; xm.boxes += num(l.qty); Object.entries(l.flavors || {}).forEach(([id, n]) => { xm.by[id] = (xm.by[id] || 0) + num(n); });
       const m = flvNeed(l, p) - flvSum(l); if (m > 0) { xm.miss += m; xm.orders.push(o.client); }
     }));
-    // lo que ya se entregó se descuenta de los alfajores listos
+    // lo que ya está listo o entregado se descuenta de los alfajores listos
     const used = {};
-    live().filter(o => o.status === 'entregado' && o.date >= APP.week && o.date <= addDays(APP.week, 6)).forEach(o => o.items.forEach(l => { const p = l.pid && prod(l.pid); if (p && p.flavors) Object.entries(l.flavors || {}).forEach(([id, n]) => { used[id] = (used[id] || 0) + num(n); }); }));
+    live().filter(o => ['entregado', 'listo'].includes(o.status) && o.date >= APP.week && o.date <= addDays(APP.week, 6)).forEach(o => o.items.forEach(l => { const p = l.pid && prod(l.pid); if (p && p.flavors) Object.entries(l.flavors || {}).forEach(([id, n]) => { used[id] = (used[id] || 0) + num(n); }); }));
     const ready = id => Math.max(0, num((D().done[`xr|${APP.week}|${id}`] || {}).v) - (used[id] || 0));
     const rTot = Object.keys(xm.by).reduce((s, id) => s + Math.min(ready(id), xm.by[id]), 0), nTot = Object.values(xm.by).reduce((s, n) => s + n, 0);
     if (xm.boxes) html = html.replace('<div class="prod">', `<section class="box xmas-sum"><h3>🎄 Cajas de Navidad de esta semana: ${qtyFmt(xm.boxes)}</h3>
