@@ -288,6 +288,18 @@
   const stockLeft = (mon, kind, upto) => { const s = stockSet(mon, kind); return s == null ? null : s - stockUsed(mon, kind, upto); };
   const lastStock = (mon, kind) => { for (let i = 1; i <= 8; i++) { const v = stockSet(addDays(mon, -7 * i), kind); if (v != null) return v; } return kind === 'ml' ? 128 : ''; };
   /* recordatorios que escribís vos */
+  /* alfajores de Navidad hechos: un solo stock que no vence. Hechos en total menos los de pedidos listos o entregados.
+     Antes se anotaba por semana (xr|lunes|gusto): eso se suma hasta el primer toque nuevo. */
+  const flvCount = (keep, id) => live().filter(keep).reduce((s, o) => s + o.items.reduce((a, l) => { const p = l.pid && prod(l.pid); return a + (p && p.flavors ? num((l.flavors || {})[id]) : 0); }, 0), 0);
+  const isOut = o => o.status === 'entregado' || o.status === 'listo';
+  const xmasStock = id => {
+    const used = flvCount(isOut, id), all = D().done['xr|all|' + id];
+    if (all) return { used, left: Math.max(0, num(all.v) - used) };
+    const old = Object.keys(D().done).filter(k => /^xr\|\d/.test(k) && k.split('|')[2] === id).sort();
+    if (!old.length) return { used, left: 0 };
+    const from = old[0].split('|')[1];
+    return { used, left: Math.max(0, old.reduce((s, k) => s + num(D().done[k].v), 0) - flvCount(o => isOut(o) && o.date >= from, id)) };
+  };
   const reminders = () => (D().reminders || []).filter(r => !r.deleted);
   const remDue = day => reminders().filter(r => r.day === day || (r.day < day && !r.done)).sort((a, b) => a.day.localeCompare(b.day) || a.created - b.created);
   const ordersOn = day => live().filter(o => o.date === day).sort((a, b) => (a.time || '99').localeCompare(b.time || '99') || a.created - b.created);
@@ -1030,19 +1042,21 @@
       xm.P = p; xm.boxes += num(l.qty); Object.entries(l.flavors || {}).forEach(([id, n]) => { xm.by[id] = (xm.by[id] || 0) + num(n); });
       const m = flvNeed(l, p) - flvSum(l); if (m > 0) { xm.miss += m; xm.orders.push(o.client); }
     }));
-    // lo que ya está listo o entregado se descuenta de los alfajores listos
-    const used = {};
-    live().filter(o => ['entregado', 'listo'].includes(o.status) && o.date >= APP.week && o.date <= addDays(APP.week, 6)).forEach(o => o.items.forEach(l => { const p = l.pid && prod(l.pid); if (p && p.flavors) Object.entries(l.flavors || {}).forEach(([id, n]) => { used[id] = (used[id] || 0) + num(n); }); }));
-    const ready = id => Math.max(0, num((D().done[`xr|${APP.week}|${id}`] || {}).v) - (used[id] || 0));
+    // stock de alfajores hechos; en semanas que vienen, primero se cubren los pedidos de antes
+    const wEnd = addDays(APP.week, 6), nowMon = mondayOf(todayS());
+    const before = id => APP.week > nowMon ? flvCount(o => !isOut(o) && o.status !== 'cancelado' && o.date >= nowMon && o.date < APP.week, id) : 0;
+    const rdy = {}, ready = id => id in rdy ? rdy[id] : (rdy[id] = Math.max(0, xmasStock(id).left - before(id)));
+    const hadBox = live().some(o => isOut(o) && o.date >= APP.week && o.date <= wEnd && o.items.some(l => { const p = l.pid && prod(l.pid); return p && p.flavors; }));
     const rTot = Object.keys(xm.by).reduce((s, id) => s + Math.min(ready(id), xm.by[id]), 0), nTot = Object.values(xm.by).reduce((s, n) => s + n, 0);
     const xp = xm.P || D().products.find(p => !p.deleted && p.flavors && p.flavorPrep) || D().products.find(p => p.flavors);
     // también los gustos que nadie pidió, por si quedaron hechos de más
     const xIds = xp ? Array.from(new Set([...Object.keys(xm.by).sort((x, y) => xm.by[y] - xm.by[x]), ...xp.flavors.map(f => f[0]).filter(id => ready(id) > 0)])) : [];
     const xOver = xIds.reduce((s, id) => s + Math.max(0, ready(id) - (xm.by[id] || 0)), 0);
-    const xBtn = (sg, id, txt, lab) => `<button type="button" data-xr="${sg}|${APP.week}|${id}|${used[id] || 0}" aria-label="${lab} ${esc(flvName(xp, id))}">${txt}</button>`;
-    if (xp && (xm.boxes || xOver || Object.keys(used).length)) html = html.replace('<div class="prod">', () => `<section class="box xmas-sum"><h3>🎄 ${xm.boxes ? `Cajas de Navidad de esta semana: ${qtyFmt(xm.boxes)}` : 'Alfajores de Navidad de más'}</h3>
+    const xBtn = (sg, id, txt, lab) => `<button type="button" data-xr="${sg}|${id}"${sg === '-' && !ready(id) ? ' disabled' : ''} aria-label="${lab} ${esc(flvName(xp, id))}">${txt}</button>`;
+    if (xp && (xm.boxes || (wEnd >= todayS() && (xOver || hadBox)))) html = html.replace('<div class="prod">', () => `<section class="box xmas-sum"><h3>🎄 ${xm.boxes ? `Cajas de Navidad de esta semana: ${qtyFmt(xm.boxes)}` : 'Alfajores de Navidad de más'}</h3>
       ${xm.boxes ? `<p class="xs-sub">Tocá ＋ a medida que tenés alfajores listos de cada gusto · <b>${rTot} de ${nTot}</b> listos</p>` : ''}
       ${xOver ? `<p class="xs-sub">✨ Te sobran <b>${xOver}</b>: ${xIds.filter(id => ready(id) > (xm.by[id] || 0)).map(id => `${ready(id) - (xm.by[id] || 0)} ${esc(flvName(xp, id))}`).join(', ')}</p>` : ''}
+      ${xIds.some(id => before(id)) ? '<p class="xs-sub">Los que tenés hechos cubren primero los pedidos de las semanas de antes.</p>' : ''}
       <div class="xs-r">${xIds.map(id => { const r = ready(id), n = xm.by[id] || 0; return `<div class="xs-i${r >= n ? ' ok' : ''}"><span class="xs-n">${esc(flvName(xp, id))}</span><span class="xs-c"><b>${r}</b>${n ? `/${n}` : ''}${r > n ? `<small class="xs-x">+${r - n} de más</small>` : ''}</span>
         <span class="flv-s">${xBtn('-', id, '−', 'uno menos de')}${xBtn('+', id, '＋', 'uno más de')}</span></div>`; }).join('')}</div>
       ${xp.flavors.some(f => !xIds.includes(f[0])) ? `<p class="xs-sub xs-ot">¿Hiciste de otro gusto? Tocalo para sumarlo</p><div class="xs-add">${xp.flavors.filter(f => !xIds.includes(f[0])).map(f => xBtn('+', f[0], '＋ ' + esc(f[1]), 'sumar')).join('')}</div>` : ''}
@@ -1914,7 +1928,7 @@
     const ie = t.closest('[data-ingedit]'); if (ie) return openIngredient(ie.dataset.ingedit);
     if (t.closest('[data-newing]')) return openIngredient(null);
     const rd = t.closest('[data-rem-del]'); if (rd) { e.preventDefault(); const r = reminders().find(x => x.id === rd.dataset.remDel); if (r) { r.deleted = true; r.updated = now(); changed(); renderView(); toast('Recordatorio borrado', () => { r.deleted = false; r.updated = now(); changed(); renderView(); }); } return; }
-    const xr = t.closest('[data-xr]'); if (xr) { const [sg, wk, fid, us] = xr.dataset.xr.split('|'), k = `xr|${wk}|${fid}`, cur = num((D().done[k] || {}).v), u = num(us), av = Math.max(0, cur - u); const v = u + Math.max(0, av + (sg === '+' ? 1 : -1)); if (v !== cur && (sg === '+' || av > 0)) { setDone(k, v); renderView(); } return; }
+    const xr = t.closest('[data-xr]'); if (xr) { const [sg, fid] = xr.dataset.xr.split('|'), st = xmasStock(fid); if (sg === '+' || st.left > 0) { setDone('xr|all|' + fid, st.used + st.left + (sg === '+' ? 1 : -1)); renderView(); } return; }
     const sh = t.closest('[data-share]'); if (sh) return shareBrief(sh.dataset.share);
     const gd = t.closest('[data-goto-day]'); if (gd) { APP.week = mondayOf(gd.dataset.gotoDay); return setView('week'); }
     const act = t.closest('[data-act]');
