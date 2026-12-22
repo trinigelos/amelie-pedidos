@@ -496,3 +496,8 @@ button.tile.on{outline:2px solid var(--ambar)}
 .pay-n small{display:block;font-weight:400;font-size:12.5px;color:var(--tinta-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .pay-v{font:800 16px var(--f-d);text-align:right}
 .pay-v small{display:block;font:400 11.5px var(--f-b);color:var(--ambar)}
+
+.xs-x{display:block;font-weight:700;font-size:12px}
+.xs-ot{margin:10px 0 6px}
+.xs-add{display:flex;flex-wrap:wrap;gap:6px}
+.xs-add button{border:1px solid rgba(255,255,255,.4);border-radius:99px;background:transparent;color:#fff;font-size:13px;padding:6px 11px}
