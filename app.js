@@ -285,7 +285,11 @@
   const stockOfLine = (l, kind) => { const p = l.pid && prod(l.pid); if (!p || !num(p.mlBox)) return 0; return kind === 'fa' ? (p.scraps ? num(l.qty) : 0) : (p.scraps ? 0 : num(p.mlBox) * num(l.qty)); };
   const stockSet = (mon, kind) => { const v = (D().done[`stock|${mon}|${kind}`] || {}).v; return v === '' || v == null || v === false ? null : num(v); };
   const stockUsed = (mon, kind, upto) => live().filter(o => o.status !== 'cancelado' && o.date >= mon && o.date <= upto).reduce((s, o) => s + o.items.reduce((a, l) => a + stockOfLine(l, kind), 0), 0);
-  const stockLeft = (mon, kind, upto) => { const s = stockSet(mon, kind); return s == null ? null : s - stockUsed(mon, kind, upto); };
+  const stockLeft = (mon, kind, upto) => { const s = stockSet(mon, kind); return s == null ? null : s - stockOwn(mon, kind) - stockUsed(mon, kind, upto); };
+  /* las que no son para vender (para vos, regalos): sale de lo que hiciste menos lo que decís que te queda */
+  const stockOwn = (mon, kind) => num((D().done[`stock|${mon}|${kind}|mio`] || {}).v);
+  /* las que ya salieron: pedidos listos, entregados o de días que ya pasaron */
+  const stockOut = (mon, kind) => { const t = todayS(), end = addDays(mon, 6); return live().filter(o => o.status !== 'cancelado' && o.date >= mon && o.date <= end && (isOut(o) || o.date < t)).reduce((s, o) => s + o.items.reduce((a, l) => a + stockOfLine(l, kind), 0), 0); };
   const lastStock = (mon, kind) => { for (let i = 1; i <= 8; i++) { const v = stockSet(addDays(mon, -7 * i), kind); if (v != null) return v; } return kind === 'ml' ? 128 : ''; };
   /* recordatorios que escribís vos */
   /* alfajores de Navidad hechos: un solo stock que no vence. Hechos en total menos los de pedidos listos o entregados.
@@ -1114,13 +1118,13 @@
   function stockHTML(mon, upto, editable) {
     const rows = Object.keys(STOCK_KIND).map(kind => {
       const s = stockSet(mon, kind), end = addDays(mon, 6);
-      const used = stockUsed(mon, kind, end), leftNow = s == null ? null : s - stockUsed(mon, kind, upto), leftEnd = s == null ? null : s - used;
-      const input = editable ? `<input type="number" inputmode="numeric" min="0" data-stock="${mon}|${kind}" value="${s == null ? '' : s}" placeholder="${lastStock(mon, kind)}">` : `<b>${s == null ? '—' : qtyFmt(s)}</b>`;
-      const info = s == null ? `<small>${editable ? 'Poné cuántas hiciste el lunes' : 'Sin cargar'} · pedidas esta semana: ${qtyFmt(used)}</small>`
-        : `<small>${upto >= mon && upto < end ? `Después de hoy quedan <b>${qtyFmt(leftNow)}</b> · ` : ''}Pedidas en la semana: ${qtyFmt(used)} · al domingo ${leftEnd < 0 ? `<b class="neg">te faltan ${qtyFmt(-leftEnd)}</b>` : `te quedan <b>${qtyFmt(leftEnd)}</b>`}</small>`;
-      return `<div class="st-r"><span class="st-k">${kind === 'ml' ? '🥐' : '🥮'} ${STOCK_KIND[kind][0].toUpperCase() + STOCK_KIND[kind].slice(1)}</span>${input}${info}</div>`;
+      const used = stockUsed(mon, kind, end), own = stockOwn(mon, kind), out = stockOut(mon, kind), have = s == null ? null : s - own - out, leftNow = stockLeft(mon, kind, upto), leftEnd = stockLeft(mon, kind, end);
+      const name = STOCK_KIND[kind], box = (key, lab, v, ph) => `<label class="st-f"><span>${lab}</span>${editable ? `<input type="number" inputmode="numeric" min="0" data-stock="${mon}|${kind}${key}" value="${v == null ? '' : v}" placeholder="${ph}">` : `<b>${v == null ? '—' : qtyFmt(v)}</b>`}</label>`;
+      const info = s == null ? `<small>${editable ? 'Poné cuántas hiciste el lunes, o cuántas te quedan' : 'Sin cargar'} · pedidas esta semana: ${qtyFmt(used)}</small>`
+        : `<small>${own > 0 ? `Para vos o regalos: <b>${qtyFmt(own)}</b> · ` : own < 0 ? `Tenés ${qtyFmt(-own)} más de las que anotaste · ` : ''}Pedidas en la semana: ${qtyFmt(used)}, faltan entregar ${qtyFmt(used - out)}<br>${upto >= mon && upto < end ? `Después de hoy quedan <b>${qtyFmt(leftNow)}</b> · ` : ''}${leftEnd < 0 ? `<b class="neg">Te faltan ${qtyFmt(-leftEnd)} para los pedidos</b>` : `Libres para vender: <b>${qtyFmt(leftEnd)}</b>`}</small>`;
+      return `<div class="st-r"><span class="st-k">${kind === 'ml' ? '🥐' : '🥮'} ${name[0].toUpperCase() + name.slice(1)}</span><div class="st-fs">${box('', 'Hice', s, lastStock(mon, kind))}${box('|hay', 'Me quedan ahora', have, '')}</div>${info}</div>`;
     }).join('');
-    return `<div class="stock"><h4>📦 Stock de la semana (lo que hiciste el lunes)</h4>${rows}</div>`;
+    return `<div class="stock"><h4>📦 Stock de la semana (lo que hiciste el lunes)</h4>${rows}${editable ? '<p class="hint left">¿Comiste o regalaste? Corregí “Me quedan ahora”: contá todas las que tenés, menos las de pedidos ya listos. La diferencia no se cuenta para vender.</p>' : ''}</div>`;
   }
   function briefText(day) {
     const x = dayBrief(day), p = x.p, lines = [`amélie · ${dayLong(day)}`];
@@ -1953,7 +1957,14 @@
     if (e.target.id === 'imp' && e.target.files[0]) importData(e.target.files[0]);
     if (e.target.dataset.done) { setDone(e.target.dataset.done, e.target.checked); e.target.closest('.pl-row').classList.toggle('done', e.target.checked); if (APP.view === 'hoy') renderView(); }
     if (e.target.dataset.rem) { const r = reminders().find(x => x.id === e.target.dataset.rem); if (r) { r.done = e.target.checked; r.updated = now(); changed(); renderView(); } }
-    if (e.target.dataset.stock) { const [mon, kind] = e.target.dataset.stock.split('|'), v = e.target.value.trim(); setDone(`stock|${mon}|${kind}`, v === '' ? '' : Math.max(0, Math.round(num(v)))); renderView(); }
+    if (e.target.dataset.stock) {
+      const [mon, kind, hay] = e.target.dataset.stock.split('|'), v = e.target.value.trim(), n = Math.max(0, Math.round(num(v))), k = `stock|${mon}|${kind}`, made = stockSet(mon, kind);
+      if (!hay) setDone(k, v === '' ? '' : n);
+      else if (v === '') setDone(k + '|mio', 0);
+      else if (made == null) { setDone(k, n + stockOut(mon, kind)); setDone(k + '|mio', 0); }
+      else setDone(k + '|mio', made - stockOut(mon, kind) - n);
+      renderView();
+    }
     if (e.target.dataset.ing) { const i = ing(e.target.dataset.ing); if (i) { i.price = num(e.target.value); D().catUpdated = now(); changed(); renderView(); toast(`${i.name}: ${money(i.price)} / ${i.unit}`); } }
     if (e.target.dataset.setting) { D().settings[e.target.dataset.setting] = num(e.target.value) / 100; D().catUpdated = now(); changed(); renderView(); toast('Cálculo actualizado'); }
   });
