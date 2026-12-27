@@ -248,9 +248,14 @@
   const partCost = (id, q) => { const pr = prep(id); if (pr) return recipeUnitCost(pr) * num(q); const i = ing(id); return i ? num(i.price) * num(q) * (1 + GS()) : 0; };
   const partUnit = id => { const pr = prep(id); if (pr) return pr.unit; const i = ing(id); return i ? i.unit : ''; };
   const scrapCost = p => p.scraps && num(p.scraps.cost) && prep(p.scraps.prep) ? partCost(p.scraps.prep, num(p.scraps.cost)) : 0;
-  const productCost = p => num(p.extra) + scrapCost(p) + (p.parts || []).reduce((s, [id, q]) => s + partCost(id, q), 0);
+  /* cajas con gustos: cada gusto tiene su costo; los que faltan elegir cuentan como el promedio de la caja clásica */
+  const byFlv = (p, id) => !!(p.flavorCost && p.flavors && id === p.flavorPrep);
+  const flvAvg = p => { const c = p.classic && p.classic.length ? p.classic : p.flavors.map(f => f[0]); return c.reduce((s, id) => s + num(p.flavorCost[id]), 0) / c.length; };
+  const flvPicked = (p, l) => p.flavors.map(([id, name]) => ({ name, n: num(((l && l.flavors) || {})[id]), c: num(p.flavorCost[id]) })).filter(x => x.n > 0);
+  const productCost = p => num(p.extra) + scrapCost(p) + (p.parts || []).reduce((s, [id, q]) => s + (byFlv(p, id) ? flvAvg(p) * num(q) : partCost(id, q)), 0);
   const hasCost = p => productCost(p) > 0;
-  const lineCost = l => { const p = l.pid && prod(l.pid); return (p ? productCost(p) : num(l.cost)) * num(l.qty); };
+  const lineCost = l => { const p = l.pid && prod(l.pid); if (!p) return num(l.cost) * num(l.qty);
+    return productCost(p) * num(l.qty) + (p.flavorCost && p.flavors ? flvPicked(p, l).reduce((s, x) => s + x.n * (x.c - flvAvg(p)), 0) : 0); };
   function totals(o) {
     const sub = o.items.reduce((s, l) => s + num(l.price) * num(l.qty), 0);
     const total = Math.max(0, sub + num(o.ship) - num(o.disc));
@@ -564,6 +569,11 @@
     }
     const defBox = defaults().products.find(p => p.id === 'caja-navidad'), box = d.products.find(p => p.id === 'caja-navidad');
     if (defBox && box && !box.flavors) { Object.assign(box, { box: defBox.box, flavorPrep: defBox.flavorPrep, classic: defBox.classic, flavors: defBox.flavors }); d.catUpdated = now(); APP.migrated = true; }
+    if (box && box.flavors && !box.flavorCost) { // costo de cada alfajor navideño
+      box.flavorCost = { bonobon: 0.67, praline: 0.56, nutella: 0.68, chocotorta: 0.64, frutal: 0.55, lemon: 0.49, brownierojo: 0.59, maicena: 0.3, chocolate: 0.3, blanco: 0.4, negro: 0.4 };
+      const rn = d.preps.find(x => x.id === 'rellenos-navidad'); if (rn && num(rn.cost) === 0.9) { rn.cost = 0.6; rn.notes = 'El costo de cada gusto se carga en Ajustes → Productos → Caja de Navidad. Promedio: €0,60 por alfajor.'; }
+      d.catUpdated = now(); APP.migrated = true;
+    }
     if (!d.clients) {
       d.clients = [];
       d.orders.filter(o => !o.deleted && o.client).sort((a, b) => (a.created || 0) - (b.created || 0)).forEach(o => {
@@ -1455,10 +1465,16 @@
   }
   /* desglose de costos: de dónde sale cada número */
   const qU = (q, u) => `${qtyFmt(Math.round(q * 1000) / 1000)} ${u}`;
-  function partLines(p, mult) {
+  function partLines(p, mult, l) {
     const out = [];
     (p.parts || []).forEach(([id, q]) => {
       const n = num(q) * mult, pr = prep(id), ig = !pr && ing(id);
+      if (byFlv(p, id)) {
+        const got = flvPicked(p, l), rest = n - got.reduce((a, x) => a + x.n, 0), av = flvAvg(p);
+        got.forEach(x => out.push({ t: `${qtyFmt(x.n)} ${x.name}`, d: `${moneyU(x.c)} cada uno`, c: x.c * x.n }));
+        if (rest > 0) out.push({ t: `${qtyFmt(rest)} alfajores${l ? ' sin elegir gusto' : ''}`, d: `promedio de la caja clásica: ${moneyU(av)} cada uno`, c: av * rest });
+        return;
+      }
       if (pr) {
         const uc = recipeUnitCost(pr);
         let how;
@@ -1479,7 +1495,7 @@
     const t = totals(o); let h = '';
     o.items.forEach(l => {
       const p = l.pid && prod(l.pid);
-      if (p) h += `<div class="cd-g"><div class="cd-h"><b>${qtyFmt(l.qty)} × ${esc(p.name)}</b><b>${money(lineCost(l))}</b></div>${lineRowsHTML(partLines(p, num(l.qty)))}</div>`;
+      if (p) h += `<div class="cd-g"><div class="cd-h"><b>${qtyFmt(l.qty)} × ${esc(p.name)}</b><b>${money(lineCost(l))}</b></div>${lineRowsHTML(partLines(p, num(l.qty), l))}</div>`;
       else h += `<div class="cd-g"><div class="cd-h"><b>${qtyFmt(l.qty)} × ${esc(l.name)}</b><b>${money(lineCost(l))}</b></div><div class="cd-r"><span>costo cargado a mano<small>${money(l.cost || 0)} c/u</small></span><b></b></div></div>`;
     });
     if (t.boxes) { const bi = ing('i-caja-ml'), pz = o.items.reduce((s2, l) => { const p = l.pid && prod(l.pid); return s2 + (p ? num(p.mlBox) * num(l.qty) : 0); }, 0);
@@ -1537,6 +1553,7 @@
         <label class="f"><span>Se arma / hornea</span><select name="lead">${[0, 1, 2, 3].map(n => `<option value="${n}"${num(p.lead) === n ? ' selected' : ''}>${n ? n + (n === 1 ? ' día antes' : ' días antes') : 'el mismo día'} de la entrega</option>`).join('')}</select></label>
         <div class="f"><span>Lleva (por cada ${esc(p.unit || 'unidad')})</span><div id="parts"></div>
           <button type="button" class="btn sm" id="addpart">＋ Receta o insumo</button></div>
+        ${p.flavors && p.flavorCost ? `<div class="f"><span>Costo de cada gusto € <small>(por alfajor)</small></span><div class="fc-g">${p.flavors.map(([fid, nm]) => `<label><span>${esc(nm)}</span><input data-fc="${fid}" inputmode="decimal" value="${num(p.flavorCost[fid])}"></label>`).join('')}</div></div>` : ''}
         <p class="pcost" id="pcost"></p><div class="cost-det" id="pcd"></div>
       </form>
       <div class="sh-f">${id ? '<button class="btn danger" id="p-del">Eliminar</button>' : ''}<button class="btn primary" id="p-save">Guardar</button></div>`);
@@ -1544,6 +1561,7 @@
     f.oninput = e => {
       const row = e.target.closest('.part');
       if (row && e.target.dataset.k === '1') p.parts[+row.dataset.i][1] = num(e.target.value);
+      if (e.target.dataset.fc) p.flavorCost[e.target.dataset.fc] = num(e.target.value);
       if (e.target.name === 'unit') p.unit = e.target.value;
       drawCost();
     };

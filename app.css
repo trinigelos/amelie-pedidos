@@ -505,3 +505,6 @@ button.tile.on{outline:2px solid var(--ambar)}
 .st-fs{display:flex;gap:10px}
 .st-f{flex:1;max-width:170px;display:flex;flex-direction:column;gap:3px;font-size:13px;color:var(--tinta-2)}
 .st-f input{width:100%}
+.fc-g{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:6px 12px}
+.fc-g label{display:grid;grid-template-columns:minmax(0,1fr) 72px;gap:6px;align-items:center;font-size:14px}
+.fc-g input{width:100%;padding:7px 8px;text-align:center}
